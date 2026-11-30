@@ -122,6 +122,7 @@ Route::middleware(['auth:sanctum', 'lena.guest', \App\Http\Middleware\EnsureFlee
     });
 
     Route::prefix('transport-orders')->controller(\App\Http\Controllers\Api\OpsPortalController::class)->group(function(){
+        Route::get('by-load/{load}', 'showForLoad')->whereNumber('load');
         Route::get('','index');Route::post('sync-bookings','syncMine');Route::get('{order}','show')->whereNumber('order');
         Route::post('{order}/prepare','prepare')->whereNumber('order');Route::post('{order}/link-customer','linkCustomer')->whereNumber('order');Route::post('{order}/documents','documents')->whereNumber('order');Route::get('{order}/documents/{document}','download')->whereNumber('order')->whereNumber('document');
         Route::match(['get','post'],'{order}/supply-chain','supplyChain')->whereNumber('order');Route::post('{order}/assign-documents','assignDocuments')->whereNumber('order');Route::post('{order}/receive','receive')->whereNumber('order');Route::post('{order}/invite','invite')->whereNumber('order');
@@ -212,6 +213,7 @@ Route::middleware(['auth:sanctum', 'lena.guest', \App\Http\Middleware\EnsureFlee
         Route::post('intake-scan', 'scanIntake')->middleware('throttle:10,1');
         Route::post('orders/{order}/confirm', 'confirmInquiry')->whereNumber('order');
         Route::get('orders/{order}', 'show')->whereNumber('order');
+        Route::get('loads/{load}/order', 'showForLoad')->whereNumber('load');
         Route::patch('orders/{order}', 'update')->whereNumber('order');
         Route::post('orders/{order}/work', 'work')->whereNumber('order');
         Route::post('orders/{order}/events', 'event')->whereNumber('order');

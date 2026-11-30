@@ -489,12 +489,18 @@ class LoadController extends CrudController
         $companyIds = $user && in_array($role, ['company', 'manager', 'dispatcher', 'customs_officer', 'finance', 'warehouse'], true)
             ? $user->companies()->pluck('companies.id')
             : collect();
+        $workspace = $load->shipmentWorkspace;
         $allowed = $user && (
             $user->isSuperAdminOrMaster()
             || $load->status === 'posted'
             || (int) $load->customer_user_id === (int) $user->id
             || (int) $load->assigned_driver_user_id === (int) $user->id
             || ($load->company_id && $companyIds->contains($load->company_id))
+            // Providers can already access the freight load through their shipment workspace.
+            || ($workspace && (
+                (int) $workspace->provider_user_id === (int) $user->id
+                || ($workspace->provider_company_id && $user->companies()->whereKey($workspace->provider_company_id)->exists())
+            ))
             // A carrier who bid on it keeps seeing the load its offer is attached to.
             || $load->offers->contains(fn (Offer $offer): bool => (int) $offer->created_by_user_id === (int) $user->id || (int) $offer->driver_user_id === (int) $user->id)
         );

@@ -62,7 +62,19 @@ final class OpsPortalController extends Controller
         return $this->response($rows->values());
     }
     public function show(Request $r){
-        $order=$this->order($r);$supply=app(\App\Services\Ops\SupplyChain::class);
+        return $this->orderDetail($r, $this->order($r));
+    }
+    public function showForLoad(Request $r)
+    {
+        $user = $r->user();
+        $orders = DB::table('ops_orders')->where('load_id', $r->route('load'))->latest('id')->get();
+        $order = $orders->first(fn ($order) => $this->portal->buyer($order, $user) || $this->portal->provider($order, $user));
+        abort_unless($order, 404);
+        return $this->orderDetail($r, $order);
+    }
+    private function orderDetail(Request $r, object $order)
+    {
+        $supply=app(\App\Services\Ops\SupplyChain::class);
         if($supply->supplier($order,$r->user())&&!$supply->manages($order,$r->user()))return $this->response(['supplier'=>true,'order'=>['id'=>$order->id,'reference'=>$order->reference,'title'=>$order->title],'supply_chain'=>$supply->read($order,$r->user()),'timeline'=>app(OperationalSignals::class)->supplierTimeline($order)]);
         abort_unless($this->portal->buyer($order,$r->user())||$this->portal->provider($order,$r->user()),403);
         return $this->response(['order'=>collect((array)$order)->only(['id','reference','title','status','load_id','workspace_id'])->all(),'documents'=>$this->portal->documents($order),

@@ -60,10 +60,24 @@ final class OpsController extends Controller
     {
         $id = $this->company($r);
         $order = DB::table('ops_orders')->where('company_id', $id)->where('id', $r->route('order'))->first() ?? abort(404);
+        return $this->orderDetail($order);
+    }
+
+    public function showForLoad(Request $r): JsonResponse
+    {
+        $company = $this->company($r);
+        $order = DB::table('ops_orders')->where('company_id', $company)->where('load_id', $r->route('load'))->latest('id')->first() ?? abort(404);
+        return $this->orderDetail($order);
+    }
+
+    private function orderDetail(object $order): JsonResponse
+    {
         $order->intake=$this->orders->intake($order);
         $items = DB::table('ops_order_items')->where('order_id', $order->id)->orderBy('position')->get();
 
         return $this->response(['order' => $order, 'items' => [],
+            'members' => DB::table('users')->whereIn('id', DB::table('company_user')->where('company_id', $order->company_id)->where('status', 'active')->pluck('user_id')
+                ->push(BusinessWorkspace::ownerId((int) $order->company_id)))->get(['id', 'name']),
             'work_logs' => DB::table('ops_work_logs')->leftJoin('users', 'users.id', '=', 'ops_work_logs.user_id')->whereIn('order_item_id', $items->pluck('id'))
                 ->orderByDesc('work_date')->get(['ops_work_logs.*', 'users.name as user_name']),
             'events' => DB::table('ops_events')->leftJoin('users', 'users.id', '=', 'ops_events.user_id')->where('order_id', $order->id)->orderBy('occurred_at')->get(['ops_events.*', 'users.name as user_name']),
