@@ -24,7 +24,6 @@ class EntityResource extends JsonResource
         }
         if ($this->resource instanceof \App\Models\CompanyMembership && $request->user()) {
             $team = app(\App\Services\CompanyTeamAccess::class);
-            $data = array_merge($data, $team->organization($this->resource));
             $data['membership_role'] = $team->companyRole($this->resource->user, (int) $this->resource->company_id);
             $data['can_manage'] = $team->manages($request->user(), (int) $this->resource->company_id);
         }

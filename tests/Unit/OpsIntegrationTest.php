@@ -116,7 +116,7 @@ class OpsIntegrationTest extends TransportFlowTest
         $this->call('transport-orders/'.$order->id.'/assign-documents','POST',['revision'=>$state->revision,'responsible_user_id'=>22]);
         $this->denied(fn()=>$this->received($order),403);$this->received($order,operator:22);
         $id=DB::table('company_user')->where('user_id',22)->value('id');$path='company-memberships/'.$id;
-        $this->call($path,'PATCH',['departments'=>['sea','customs']]);self::assertSame(['sea','customs'],app(\App\Services\Ops\OpsDepartments::class)->forUser(1,22));
+        $this->denied(fn()=>$this->call($path,'PATCH',['departments'=>['sea','customs']]),422);
         $this->denied(fn()=>$this->call($path,'PATCH',['departments'=>['accounting']],22),403);
         self::assertSame('["ops"]',DB::table('accounting_permissions')->where('user_id',22)->value('abilities'));
     }

@@ -24,6 +24,13 @@ class InvoiceController extends CrudController
         }
     }
 
+    protected function applyFilters(Builder $query, Request $request): void
+    {
+        if ($request->filled('company_id')) {
+            $query->where('company_id', $request->integer('company_id'));
+        }
+    }
+
     public function update(Request $request, int $id): JsonResponse
     {
         $query = Invoice::query();

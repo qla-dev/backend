@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\LoadDraft;
+use App\Services\WarehouseCompanyScope;
 use Illuminate\Validation\Rule;
 
 class LoadDraftController extends CrudController
@@ -26,8 +27,11 @@ class LoadDraftController extends CrudController
         $user = request()->user();
         $warehouseRule = Rule::exists('warehouses', 'id');
         if ($user && ! $user->isSuperAdminOrMaster()) {
-            $ownerIds = $user->companies()->pluck('companies.owner_user_id')->push($user->id)->unique();
-            $warehouseRule->where(fn ($query) => $query->whereIn('user_id', $ownerIds));
+            $warehouseRule->where(function ($query) use ($user) {
+                $companyId = request()->filled('company_id') ? request()->integer('company_id') : null;
+                $facilities = app(WarehouseCompanyScope::class)->accessible($user, $companyId);
+                $query->whereIn('id', $facilities->select('warehouses.id'));
+            });
         }
 
         return [

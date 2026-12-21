@@ -48,7 +48,7 @@ final class DemoFleetDrivers
                 else {
                     $request=Request::create('/authorized-demo-batch','POST',$identity+['password'=>$credential['password'],'language'=>'bs','country_code'=>'BA','primary_company_id'=>$preflight['company_id'],'license_country_code'=>'BA','license_expires_at'=>now()->addYear()->toDateString(),'availability_status'=>'available']);$request->setUserResolver(fn()=>$actor);
                     app(DriverController::class)->store($request);$user=User::where('username',$identity['username'])->firstOrFail();$profile=Driver::where('user_id',$user->id)->firstOrFail();
-                    DB::table('company_user')->where(['company_id'=>$preflight['company_id'],'user_id'=>$user->id])->update(['company_role_id'=>$role->id,'business_departments'=>json_encode(['operations']),'subdepartments'=>json_encode(['road'])]);
+                    DB::table('company_user')->where(['company_id'=>$preflight['company_id'],'user_id'=>$user->id])->update(['company_role_id'=>$role->id]);
                     $user->update(['bio'=>'DEMO profil za Freightbook testiranje. Nije stvarni vozač.']);$created++;
                 }
                 $rows[]=['user_id'=>$user->id,'driver_id'=>$profile->id,'company_role'=>app(CompanyTeamAccess::class)->companyRole($user,$preflight['company_id']),'active'=>$profile->is_active,...$identity];

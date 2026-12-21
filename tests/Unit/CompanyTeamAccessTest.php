@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\CompanyMembershipController;
 use App\Models\User;
 use App\Services\Accounting\AccountingAccess;
 use App\Services\CompanyTeamAccess;
+use App\Services\CompanyTeamLicences;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
@@ -20,6 +21,11 @@ class CompanyTeamAccessTest extends AccountingModuleTest
     protected function setUp(): void
     {
         parent::setUp();
+        Schema::table('companies', function (Blueprint $table) {
+            $table->string('logo_url')->nullable();
+            $table->boolean('warehouse_first')->default(false);
+            $table->string('plan')->default('starter');
+        });
         Schema::create('roles', function(Blueprint $t) { $t->id(); $t->string('name'); $t->string('label')->default(''); $t->boolean('is_active')->default(true); });
         Schema::table('users', function(Blueprint $t) { $t->unsignedBigInteger('role_id')->nullable(); $t->string('email')->nullable(); });
         Schema::table('company_user', function(Blueprint $t) { $t->json('departments')->nullable(); $t->unsignedBigInteger('invited_by_user_id')->nullable(); $t->timestamp('joined_at')->nullable(); $t->timestamps(); });
@@ -87,11 +93,66 @@ class CompanyTeamAccessTest extends AccountingModuleTest
         self::assertSame([],app(AccountingAccess::class)->abilities($staff,1));
     }
 
-    public function test_team_finance_needs_no_transport_subdepartment_and_gets_no_implicit_abilities(): void
+    public function test_team_finance_has_no_manual_departments_or_implicit_abilities(): void
     {
-        $data=app(CompanyMembershipController::class)->update($this->request(2,['business_departments'=>['finance'],'subdepartments'=>[]]),2)->getData(true)['data'];
-        self::assertSame(['finance'],$data['business_departments']);self::assertSame([],$data['subdepartments']);
+        $data=app(CompanyMembershipController::class)->update($this->request(2,['role_id'=>3]),2)->getData(true)['data'];
+        self::assertSame('finance', $data['membership_role']);
+        foreach (['departments','business_departments','subdepartments'] as $legacy) {
+            self::assertArrayNotHasKey($legacy, $data);
+        }
         self::assertSame([],app(AccountingAccess::class)->abilities(User::findOrFail(4),2));
+    }
+
+    public function test_team_role_sets_only_that_company_default_filter(): void
+    {
+        $access = app(CompanyTeamAccess::class);
+        $staff = User::findOrFail(4);
+        foreach ([8=>'warehouse', 10=>'customs', 9=>'road', 5=>null] as $role=>$mode) {
+            app(CompanyMembershipController::class)->update($this->request(1, ['role_id'=>$role]), 1);
+            self::assertSame($mode, $access->defaultTransportMode($staff, 1));
+            self::assertNull($access->defaultTransportMode($staff, 2));
+        }
+    }
+
+    public function test_team_licences_use_owner_package_and_only_active_members_of_selected_company(): void
+    {
+        Schema::create('subscription_packages', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+            $t->string('slug');
+            $t->json('features');
+        });
+        Schema::create('user_subscriptions', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('user_id');
+            $t->unsignedBigInteger('subscription_package_id');
+            $t->boolean('active');
+            $t->timestamp('expires_at')->nullable();
+        });
+        DB::table('subscription_packages')->insert(['id'=>1, 'slug'=>'custom', 'name'=>'Custom', 'features'=>'[{"key":"licences_7"}]']);
+        DB::table('user_subscriptions')->insert(['user_id'=>1, 'subscription_package_id'=>1, 'active'=>true]);
+        DB::table('company_user')->insert(['company_id'=>1, 'user_id'=>5, 'status'=>'inactive']);
+        DB::table('company_invitations')->insert([
+            'company_id'=>1, 'role_id'=>3, 'invited_by_user_id'=>1, 'email'=>'invited@example.test',
+            'token'=>str_repeat('a', 64), 'status'=>'pending', 'expires_at'=>now()->addDay(),
+        ]);
+        $licences = fn(int $actor, int $company) => app(CompanyMembershipController::class)
+            ->licences($this->request($actor, ['company_id'=>$company]), app(CompanyTeamLicences::class))->getData(true)['data'];
+        $expected = ['company_id'=>1, 'plan'=>'Custom', 'unlimited'=>false, 'inactive'=>false, 'used'=>2, 'total'=>7, 'available'=>5];
+        self::assertSame($expected, $licences(4, 1));
+        DB::table('company_user')->insert(['company_id'=>1, 'user_id'=>1, 'status'=>'active']);
+        self::assertSame($expected, $licences(1, 1));
+        self::assertSame(1, $licences(2, 2)['total']);
+        self::assertSame(0, $licences(2, 2)['available']);
+        DB::table('user_subscriptions')->where('user_id', 1)->update(['expires_at'=>now()->subDay()]);
+        self::assertTrue($licences(1, 1)['inactive']);
+        self::assertSame(0, $licences(1, 1)['available']);
+        try {
+            $licences(4, 2);
+            self::fail('An accountant cannot read another company’s team plan.');
+        } catch (HttpException $error) {
+            self::assertSame(403, $error->getStatusCode());
+        }
     }
 
     public function test_team_legacy_organization_is_mapped_without_losing_transport_scope(): void
@@ -134,7 +195,7 @@ class CompanyTeamAccessTest extends AccountingModuleTest
         app(CompanyMembershipController::class)->update($this->request(1,['role_id'=>6]),1);
     }
 
-    public function test_team_transport_subdepartment_requires_operations_business_function(): void
+    public function test_team_rejects_manual_departments(): void
     {
         $this->expectException(HttpException::class);
         app(CompanyMembershipController::class)->update($this->request(2,['business_departments'=>['finance'],'subdepartments'=>['road']]),2);

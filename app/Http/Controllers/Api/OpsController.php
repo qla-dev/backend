@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Services\Accounting\AccountingAccess;
 use App\Services\Accounting\BusinessWorkspace;
+use App\Services\CompanyTeamAccess;
 use App\Services\Ops\OpsOrders;
 use App\Services\Ops\OpsPantheonSync;
 use Illuminate\Http\JsonResponse;
@@ -51,7 +52,8 @@ final class OpsController extends Controller
         return $this->response(['orders' => $orders,
             'status_counts' => DB::table('ops_orders')->where('company_id', $id)->selectRaw('status, COUNT(*) as orders')->groupBy('status')->pluck('orders', 'status'),
             'partners' => DB::table('accounting_partners')->where('company_id', $id)->orderBy('name')->get(['id', 'name', 'tax_number']),
-            'departments'=>app(\App\Services\Ops\OpsDepartments::class)->forUser($id,(int)$r->user()->id),
+            'default_transport_mode' => BusinessWorkspace::isPersonal($id) ? null
+                : app(CompanyTeamAccess::class)->defaultTransportMode($r->user(), $id),
             'members' => DB::table('users')->whereIn('id', DB::table('company_user')->where('company_id', $id)->where('status', 'active')->pluck('user_id')
                 ->push(BusinessWorkspace::ownerId($id)))->get(['id', 'name'])]);
     }

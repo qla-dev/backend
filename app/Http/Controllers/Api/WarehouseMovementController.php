@@ -2,9 +2,8 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Models\Role;
-use App\Models\Warehouse;
 use App\Models\WarehouseMovement;
+use App\Services\WarehouseCompanyScope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -60,20 +59,20 @@ class WarehouseMovementController extends CrudController
         ];
     }
 
+    private function facilities(Request $request): Builder
+    {
+        $companyId = $request->filled('company_id') ? $request->integer('company_id') : null;
+        return app(WarehouseCompanyScope::class)->accessible($request->user(), $companyId);
+    }
+
+    private function authorizeMovement(Request $request, int $id): void
+    {
+        WarehouseMovement::whereIn('warehouse_id', $this->facilities($request)->select('warehouses.id'))->findOrFail($id);
+    }
+
     protected function applyFilters(Builder $query, Request $request): void
     {
-        $user = $request->user();
-        // Resolved from role_id rather than a preloaded relation, the same way the overview does
-        // it, so a warehouse account is never accidentally handed the whole network.
-        $isNetworkView = $user && Role::query()
-            ->whereKey($user->role_id)
-            ->whereIn('name', Role::PROTECTED_NAMES)
-            ->exists();
-
-        if (! $isNetworkView) {
-            $ownerIds = $user->companies()->pluck('companies.owner_user_id')->push($user->id)->unique();
-            $query->whereIn('warehouse_id', Warehouse::query()->whereIn('user_id', $ownerIds)->pluck('id'));
-        }
+        $query->whereIn('warehouse_id', $this->facilities($request)->select('warehouses.id'));
 
         if ($request->filled('warehouse_id')) {
             $query->where('warehouse_id', $request->integer('warehouse_id'));
@@ -105,17 +104,28 @@ class WarehouseMovementController extends CrudController
 
     public function store(Request $request): JsonResponse
     {
-        $user = $request->user();
-        $isNetworkView = $user?->isSuperAdminOrMaster() ?? false;
-        if (! $isNetworkView) {
-            $ownerIds = $user->companies()->pluck('companies.owner_user_id')->push($user->id)->unique();
-            abort_unless(
-                Warehouse::query()->whereKey($request->integer('warehouse_id'))->whereIn('user_id', $ownerIds)->exists(),
-                403,
-                'You cannot create movements for this warehouse.',
-            );
-        }
-
+        abort_unless($this->facilities($request)->whereKey($request->integer('warehouse_id'))->exists(), 403);
         return parent::store($request);
+    }
+
+    public function show(Request $request, int $id): JsonResponse
+    {
+        $this->authorizeMovement($request, $id);
+        return parent::show($request, $id);
+    }
+
+    public function update(Request $request, int $id): JsonResponse
+    {
+        $this->authorizeMovement($request, $id);
+        if ($request->has('warehouse_id')) {
+            abort_unless($this->facilities($request)->whereKey($request->integer('warehouse_id'))->exists(), 403);
+        }
+        return parent::update($request, $id);
+    }
+
+    public function destroy(Request $request, int $id): JsonResponse
+    {
+        $this->authorizeMovement($request, $id);
+        return parent::destroy($request, $id);
     }
 }

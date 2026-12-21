@@ -36,7 +36,7 @@ class Company extends BaseModel
 
     public function users(): BelongsToMany
     {
-        return $this->belongsToMany(User::class)->withPivot(['status', 'invited_by_user_id', 'joined_at','departments'])->withTimestamps();
+        return $this->belongsToMany(User::class)->withPivot(['status', 'invited_by_user_id', 'joined_at'])->withTimestamps();
     }
 
     public function vehicles(): HasMany
@@ -51,7 +51,8 @@ class Company extends BaseModel
 
     public function warehouses(): HasMany
     {
-        return $this->hasMany(Warehouse::class, 'user_id', 'owner_user_id');
+        return $this->hasMany(Warehouse::class, 'resolved_company_id')
+            ->fromSub(Warehouse::withResolvedCompany(), 'warehouses');
     }
 
     public function invitations(): HasMany

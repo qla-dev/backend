@@ -3,6 +3,9 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\CompanyMembership;
+use App\Models\Company;
+use App\Services\CompanyTeamAccess;
+use App\Services\CompanyTeamLicences;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -10,6 +13,15 @@ use Illuminate\Validation\Rule;
 
 class CompanyMembershipController extends CrudController
 {
+    public function licences(Request $request, CompanyTeamLicences $licences): JsonResponse
+    {
+        $data = $request->validate(['company_id' => ['required', 'integer', 'min:1']]);
+        $id = (int) $data['company_id'];
+        app(CompanyTeamAccess::class)->authorize($request->user(), $id, true);
+
+        return $this->success($licences->summary(Company::findOrFail($id)), 'Team licences retrieved.');
+    }
+
     protected function applyFilters(Builder $query, Request $request): void
     {
         if (! $request->user()->isSuperAdminOrMaster()) {
@@ -73,7 +85,9 @@ class CompanyMembershipController extends CrudController
     public function update(Request $request, int $id): JsonResponse
     {
         $membership = CompanyMembership::query()->with(['user', 'company'])->findOrFail($id);
-        abort_unless(app(\App\Services\Ops\OpsDepartments::class)->manages($request->user(),(int)$membership->company_id), 403);
+        app(CompanyTeamAccess::class)->authorize($request->user(), (int) $membership->company_id, true);
+        abort_if($request->hasAny(['departments', 'business_departments', 'subdepartments']),
+            422, 'Team responsibilities are defined by the company role.');
         abort_if(($request->has('role_id')||$request->has('status')) && (int) $membership->company->owner_user_id === (int) $membership->user_id, 422, 'The company owner role cannot be changed.');
 
         abort_unless(\Illuminate\Support\Facades\Schema::hasColumn('company_user','company_role_id'),503,'Company team migration required.');
@@ -82,22 +96,9 @@ class CompanyMembershipController extends CrudController
                 fn ($query) => $query->whereIn('name', \App\Services\CompanyTeamAccess::ROLES)->where('is_active',true)
             )],
             'status' => ['sometimes', Rule::in(['active','inactive'])],
-            'business_departments'=>['sometimes','array','max:7'],'business_departments.*'=>['string','distinct',Rule::in(\App\Services\CompanyTeamAccess::DEPARTMENTS)],
-            'subdepartments'=>['sometimes','array','max:5'],'subdepartments.*'=>['string','distinct',Rule::in(\App\Services\CompanyTeamAccess::SUBDEPARTMENTS)],
-            'departments'=>['sometimes','array','max:13'],'departments.*'=>['string','distinct',Rule::in(\App\Services\Ops\OpsDepartments::ALL)],
         ]);
 
-        abort_if($request->hasAny(['departments','business_departments','subdepartments'])&&$membership->status!=='active'&&($data['status']??'')!=='active',422,'Departments require an active company member.');
-        $before=$membership->only(['company_role_id','departments','business_departments','subdepartments','status']);
-        if ($request->hasAny(['departments','business_departments','subdepartments'])) {
-            $old=app(\App\Services\CompanyTeamAccess::class)->organization(isset($data['departments'])?(object)['departments'=>$data['departments']]:$membership);
-            $business=$data['business_departments']??$old['business_departments'];
-            $sub=$data['subdepartments']??$old['subdepartments'];
-            abort_if($sub&&!in_array('operations',$business,true),422,'Transport subdepartments belong to Operations. Finance does not require one.');
-            $data['business_departments']=$business;$data['subdepartments']=$sub;
-            $data['departments']=$request->has('departments') && !$request->hasAny(['business_departments','subdepartments'])
-                ? $data['departments'] : array_values(array_unique([...$sub,...array_intersect($business,['customs','warehouse','finance'])]));
-        }
+        $before = $membership->only(['company_role_id', 'status']);
         if (isset($data['role_id'])) {
             $data['company_role_id'] = $data['role_id'];
             unset($data['role_id']);

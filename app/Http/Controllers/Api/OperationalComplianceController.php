@@ -292,13 +292,35 @@ final class OperationalComplianceController extends Controller
         $headquarters=strtoupper(trim((string)($record->country_code??'')));
         $countryProfile=DB::table('company_country_profiles')->where('company_id',$company)->first();
         $defaultCountry=in_array($headquarters,['BA','HR','RS'],true)?$headquarters:($countryProfile?->country_code??null);
-        if ($r->isMethod('get')) return $this->response(['company'=>['id'=>(int)$record->id,'name'=>$record->name,'country_code'=>$headquarters?:null], 'default_country_code'=>$defaultCountry,'profile' => DB::table('company_country_profiles')->where('company_id', $company)->first(),
-            'can_manage' => $manage, 'rules' => config('country_verification'), 'verifications' => DB::table('company_capability_verifications')->where('company_id', $company)->latest('id')->get()->map(function ($v) use ($manage) {
+        if ($r->isMethod('get')) {
+            $verifications = DB::table('company_capability_verifications')
+                ->where('company_id', $company)->latest('id')->get();
+            $evidence = collect();
+            if ($manage) {
+                $ids = $verifications->where('capability', '!=', 'driver')
+                    ->flatMap(fn ($row) => json_decode($row->document_ids, true))->unique();
+                // Keep file paths private. Only the scoped download endpoint serves the bytes.
+                $evidence = DB::table('compliance_document_links as links')
+                    ->join('documents as d', 'd.id', '=', 'links.document_id')
+                    ->where('links.company_id', $company)->whereIn('links.document_id', $ids)
+                    ->get(['d.id', 'd.type', 'd.name', 'd.reference', 'd.size_bytes'])->keyBy('id');
+            }
+            foreach ($verifications as $v) {
                 $v->document_ids = $manage ? json_decode($v->document_ids, true) : [];
-                if (!$manage) { $v->reason = null; $v->registry_reference = null; }
-                $v->effective_status = $v->status === 'verified' && $v->expires_at && $v->expires_at < now()->toDateString() ? 'expired' : $v->status;
-                return $v;
-            })]);
+                $v->documents = $v->capability === 'driver' ? [] : $evidence->only($v->document_ids)->values();
+                if (!$manage) {
+                    $v->reason = null;
+                    $v->registry_reference = null;
+                }
+                $v->effective_status = $v->status === 'verified' && $v->expires_at && $v->expires_at < now()->toDateString()
+                    ? 'expired' : $v->status;
+            }
+            return $this->response([
+                'company' => ['id' => (int) $record->id, 'name' => $record->name, 'country_code' => $headquarters ?: null],
+                'default_country_code' => $defaultCountry, 'profile' => $countryProfile, 'can_manage' => $manage,
+                'rules' => config('country_verification'), 'verifications' => $verifications,
+            ]);
+        }
         $data = $r->validate(['country_code' => ['required', Rule::in(['BA','HR','RS'])], 'revision' => ['required', 'integer', 'min:0']]);
         return DB::transaction(function () use ($r, $company, $data) {
             BusinessWorkspace::lock($company);
@@ -315,34 +337,84 @@ final class OperationalComplianceController extends Controller
     public function verification(Request $r)
     {
         [$company] = $this->profileAccess($r, true);
+        $capability = $r->input('capability');
+        $options = is_string($capability) ? (config('country_verification.document_options')[$capability] ?? []) : [];
         $data = $r->validate(['country_code' => ['required', Rule::in(['BA','HR','RS'])],
             'capability' => ['required', Rule::in(config('country_verification.capabilities'))],
             'activity' => ['required', Rule::in(config('country_verification.activities'))],
             'subject_user_id' => ['nullable','integer'],
-            'document_ids' => ['present', 'array', 'max:20'], 'document_ids.*' => ['integer', 'distinct'],
-            'registry_reference' => ['nullable', 'url', 'max:2000'], 'expires_at' => ['nullable', 'date', 'after:today']]);
-        return DB::transaction(function () use ($r, $company, $data) {
-            BusinessWorkspace::lock($company);
-            abort_if($data['capability'] === 'driver' && empty($data['subject_user_id']), 422, 'Izaberite vozača iz kompanije.');
-            abort_if($data['capability'] !== 'driver' && !empty($data['subject_user_id']), 422, 'Ova sposobnost se odnosi na kompaniju.');
-            $this->ops->member($company, $data['subject_user_id'] ?? null);
-            if (!empty($data['expires_at'])) $data['expires_at'] = \Carbon\Carbon::parse($data['expires_at'])->toDateString();
-            foreach ($data['document_ids'] as $id) {
-                $link = DB::table('compliance_document_links')->where('document_id', $id)->first();
-                if ($link) abort_unless((int) $link->company_id === $company, 422, 'Dokument pripada drugoj kompaniji.');
-                else {
-                    $document = Document::where('id', $id)->where('uploaded_by_user_id', $r->user()->id)->whereNull('load_id')->whereNull('vehicle_id')->whereNull('load_draft_id')
-                        ->whereNotIn('id', DB::table('ops_order_documents')->whereNotNull('document_id')->select('document_id'))->first() ?? abort(422, 'Izaberite vlastiti dokument iz arhive, bez veze s teretom ili vozilom.');
-                    $path = 'documents/'.$document->path;
-                    abort_unless(Storage::disk('local')->exists($path), 422, 'Datoteka dokumenta nije dostupna.');
-                    DB::table('compliance_document_links')->insert(['company_id' => $company, 'document_id' => $id, 'sha256' => hash_file('sha256', Storage::disk('local')->path($path)), 'registered_by' => $r->user()->id, 'created_at' => now(), 'updated_at' => now()]);
+            'document_ids' => [Rule::when(!$r->has('attachments'), 'present'), 'array', 'max:20'],
+            'document_ids.*' => ['integer', 'distinct'],
+            'registry_reference' => ['nullable', 'url:http,https', 'max:2000'],
+            'expires_at' => ['nullable', 'date', 'after:today'],
+            'attachments' => ['sometimes', 'array', 'min:1', 'max:20'],
+            'attachments.*' => ['array:kind,reference,file'],
+            'attachments.*.kind' => ['required', 'string', Rule::in($options)],
+            'attachments.*.reference' => ['nullable', 'string', 'max:120'],
+            'attachments.*.file' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png,webp', 'max:25600'],
+        ]);
+        $attachments = $data['attachments'] ?? [];
+        unset($data['attachments']);
+        $data['document_ids'] ??= [];
+        abort_if(count($attachments) + count($data['document_ids']) > 20, 422, 'Najviše 20 priloga.');
+        $stored = [];
+        try {
+            return DB::transaction(function () use ($r, $company, $data, $attachments, $options, &$stored) {
+                BusinessWorkspace::lock($company);
+                abort_if($data['capability'] === 'driver' && empty($data['subject_user_id']), 422, 'Izaberite vozača iz kompanije.');
+                abort_if($data['capability'] !== 'driver' && !empty($data['subject_user_id']), 422, 'Ova sposobnost se odnosi na kompaniju.');
+                $this->ops->member($company, $data['subject_user_id'] ?? null);
+                if (!empty($data['expires_at'])) $data['expires_at'] = \Carbon\Carbon::parse($data['expires_at'])->toDateString();
+                foreach ($data['document_ids'] as $id) {
+                    $link = DB::table('compliance_document_links as links')
+                        ->join('documents as d', 'd.id', '=', 'links.document_id')
+                        ->where('links.document_id', $id)->first(['links.company_id', 'd.type']);
+                    if ($link) {
+                        abort_unless((int) $link->company_id === $company, 422, 'Dokument pripada drugoj kompaniji.');
+                        if (str_starts_with((string) $link->type, 'verification_')) {
+                            $kind = substr($link->type, strlen('verification_'));
+                            abort_unless(in_array($kind, $options, true), 422, 'Dokument ne odgovara ulozi firme.');
+                        }
+                    } else {
+                        $document = Document::where('id', $id)->where('uploaded_by_user_id', $r->user()->id)
+                            ->whereNull('load_id')->whereNull('vehicle_id')->whereNull('load_draft_id')
+                            ->when($data['capability'] !== 'driver', fn ($query) => $query->whereNull('user_id'))
+                            ->whereNotIn('id', DB::table('ops_order_documents')->whereNotNull('document_id')->select('document_id'))->first() ?? abort(422, 'Izaberite vlastiti dokument iz arhive, bez veze s teretom ili vozilom.');
+                        $path = 'documents/'.$document->path;
+                        abort_unless(Storage::disk('local')->exists($path), 422, 'Datoteka dokumenta nije dostupna.');
+                        DB::table('compliance_document_links')->insert(['company_id' => $company, 'document_id' => $id, 'sha256' => hash_file('sha256', Storage::disk('local')->path($path)), 'registered_by' => $r->user()->id, 'created_at' => now(), 'updated_at' => now()]);
+                    }
                 }
-            }
-            $data['document_ids'] = json_encode($data['document_ids']);
-            $id = DB::table('company_capability_verifications')->insertGetId($data + ['company_id' => $company, 'status' => 'submitted', 'rule_version' => config('country_verification.version'), 'submitted_by' => $r->user()->id, 'created_at' => now(), 'updated_at' => now()]);
-            $this->ops->audit($company, 'verification', $id, $r->user()->id, 'submitted', null, $data);
-            return $this->response(['id' => $id, 'status' => 'submitted'], 201);
-        });
+                // Store and link the uploads in this transaction so they never enter the public document list.
+                foreach ($attachments as $attachment) {
+                    $file = $attachment['file'];
+                    $path = $file->store("documents/verification/{$company}", 'local');
+                    abort_unless($path, 500);
+                    $stored[] = $path;
+                    $document = Document::create([
+                        'uploaded_by_user_id' => $r->user()->id,
+                        'type' => 'verification_'.$attachment['kind'],
+                        'name' => mb_substr($file->getClientOriginalName(), 0, 255),
+                        'path' => substr($path, strlen('documents/')),
+                        'mime_type' => $file->getMimeType(), 'size_bytes' => $file->getSize(),
+                        'reference' => $attachment['reference'] ?? null,
+                    ]);
+                    DB::table('compliance_document_links')->insert([
+                        'company_id' => $company, 'document_id' => $document->id,
+                        'sha256' => hash_file('sha256', Storage::disk('local')->path($path)),
+                        'registered_by' => $r->user()->id, 'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                    $data['document_ids'][] = $document->id;
+                }
+                $data['document_ids'] = json_encode($data['document_ids']);
+                $id = DB::table('company_capability_verifications')->insertGetId($data + ['company_id' => $company, 'status' => 'submitted', 'rule_version' => config('country_verification.version'), 'submitted_by' => $r->user()->id, 'created_at' => now(), 'updated_at' => now()]);
+                $this->ops->audit($company, 'verification', $id, $r->user()->id, 'submitted', null, $data);
+                return $this->response(['id' => $id, 'status' => 'submitted'], 201);
+            });
+        } catch (\Throwable $exception) {
+            if ($stored) Storage::disk('local')->delete($stored);
+            throw $exception;
+        }
     }
 
     public function review(Request $r)

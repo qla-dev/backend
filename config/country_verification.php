@@ -10,6 +10,15 @@ return [
     ],
     'capabilities' => ['customer', 'carrier', 'forwarder', 'warehouse', 'customs_representative', 'overseas_agent', 'driver'],
     'activities' => ['domestic', 'international', 'own_account'],
+    // Suggested evidence for each business activity. Registration may also be shown by URL.
+    'document_options' => [
+        'customer' => ['registration', 'mandate', 'vat', 'customs_id'],
+        'carrier' => ['registration', 'carrier_licence', 'vehicle_copy', 'liability', 'mandate'],
+        'forwarder' => ['registration', 'forwarding_order', 'liability', 'customs_mandate', 'customs_id'],
+        'warehouse' => ['registration', 'warehouse_use', 'customs_warehouse', 'liability', 'mandate'],
+        'customs_representative' => ['registration', 'customs_permit', 'customs_mandate', 'customs_id', 'mandate'],
+        'overseas_agent' => ['registration', 'agency', 'maritime', 'liability', 'customs_id'],
+    ],
     'sources' => [
         'BA' => 'https://www.transportnedozvole.gov.ba/faq',
         'HR' => 'https://eur-lex.europa.eu/eli/reg/2009/1072',

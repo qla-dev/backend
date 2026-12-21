@@ -9,6 +9,8 @@ use App\Models\Role;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Models\WarehouseMovement;
+use App\Services\WarehouseCompanyScope;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Database\Eloquent\Builder;
@@ -95,6 +97,14 @@ class WarehouseController extends CrudController
         return ['name', 'address', 'city', 'country_code'];
     }
 
+    protected function applyFilters(Builder $query, Request $request): void
+    {
+        if ($request->filled('company_id')) {
+            $facilities = app(WarehouseCompanyScope::class)->facilities($request->user(), $request->integer('company_id'));
+            $query->whereIn('warehouses.id', $facilities->select('warehouses.id'));
+        }
+    }
+
     protected function applyOrdering(Builder $query, Request $request): void
     {
         $query->orderBy('name')->orderBy('id');
@@ -104,6 +114,9 @@ class WarehouseController extends CrudController
     {
         $data = $request->validate($this->rules());
         $data['user_id'] = $request->user()->id;
+        if ($request->filled('company_id')) {
+            $data += app(WarehouseCompanyScope::class)->creationFields($request->user(), $request->integer('company_id'));
+        }
 
         if (! $request->user()->isSuperAdminOrMaster()) {
             unset($data['verified_at']);
@@ -131,6 +144,23 @@ class WarehouseController extends CrudController
         $warehouse->load($this->relations());
 
         return $this->success((new EntityResource($warehouse))->resolve($request), 'Warehouse updated successfully.');
+    }
+
+    // Linking is a one-time owner decision, never a transfer between companies.
+    public function linkCompany(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate(['company_id' => ['required', 'integer', 'min:1']]);
+        abort_unless(Schema::hasColumn('warehouses', 'company_id'), 503);
+        DB::transaction(function () use ($request, $data, $id) {
+            $userId = $request->user()->id;
+            $company = Company::query()->where('owner_user_id', $userId)
+                ->lockForUpdate()->findOrFail($data['company_id']);
+            $warehouse = Warehouse::query()->where('user_id', $userId)->lockForUpdate()->findOrFail($id);
+            abort_if($warehouse->company_id !== null, 409, 'Warehouse already linked.');
+            $warehouse->update(['company_id' => $company->id]);
+        });
+
+        return $this->success(['id' => $id], 'Warehouse linked.');
     }
 
     // Creates the warehouse company and its owner login in one step, mirroring how a logistics
@@ -185,6 +215,7 @@ class WarehouseController extends CrudController
             ]);
             Warehouse::query()->create([
                 'user_id' => $owner->id, 'name' => $data['company_name'],
+                ...(Schema::hasColumn('warehouses', 'company_id') ? ['company_id' => $company->id] : []),
                 'email' => $data['company_email'] ?? null, 'phone' => $data['company_phone'] ?? null,
                 'tax_number' => $data['tax_number'] ?? null, 'registration_number' => $data['registration_number'] ?? null,
                 'country_code' => strtoupper($data['country_code']), 'city' => $data['city'] ?? null,
@@ -207,10 +238,12 @@ class WarehouseController extends CrudController
     public function overview(Request $request): JsonResponse
     {
         $warehouses = $this->visibleWarehouses($request);
+        $unassigned = app(WarehouseCompanyScope::class)->unassigned($request->user(), $request->integer('company_id'));
 
         if ($warehouses->isEmpty()) {
             return $this->success([
                 'warehouse' => null,
+                ...$unassigned,
                 'warehouses' => [],
                 'selected_warehouse_id' => null,
                 'stats' => [],
@@ -309,6 +342,7 @@ class WarehouseController extends CrudController
 
         return $this->success([
             'warehouse' => $selected ?? $warehouses->first(),
+            ...$unassigned,
             'warehouses' => $facilities->values(),
             'selected_warehouse_id' => $selected?->id,
             'stats' => [
@@ -486,26 +520,11 @@ class WarehouseController extends CrudController
         ]);
     }
 
-    // Facilities an account may see: the whole network for protected admins, otherwise its own and those
-    // owned by the owners of its companies. The protected role is resolved from role_id directly, so a
-    // master/superadmin is never scoped down because the relation was not preloaded on the Sanctum user.
     private function visibleWarehouses(Request $request): \Illuminate\Database\Eloquent\Collection
     {
-        $user = $request->user();
-        $isNetworkView = $user && Role::query()
-            ->whereKey($user->role_id)
-            ->whereIn('name', Role::PROTECTED_NAMES)
-            ->exists();
-
-        $ownerIds = $isNetworkView
-            ? collect()
-            : $user->companies()->pluck('companies.owner_user_id')->push($user->id)->unique();
-
-        return Warehouse::query()
-            ->when(! $isNetworkView, fn (Builder $query) => $query->whereIn('user_id', $ownerIds))
-            ->orderBy('name')
-            ->orderBy('id')
-            ->get();
+        $companyId = $request->filled('company_id') ? $request->integer('company_id') : null;
+        return app(WarehouseCompanyScope::class)->accessible($request->user(), $companyId)
+            ->orderBy('name')->orderBy('id')->get();
     }
 
     private function authorizeWarehouse(Request $request, Warehouse $warehouse): void

@@ -12,8 +12,7 @@ use Illuminate\Support\Facades\Schema;
 final class CompanyTeamAccess
 {
     public const ROLES = ['manager', 'dispatcher', 'customs_officer', 'finance', 'driver', 'warehouse', 'user'];
-    public const DEPARTMENTS = ['management', 'sales', 'operations', 'customs', 'warehouse', 'finance', 'procurement'];
-    public const SUBDEPARTMENTS = ['road', 'air', 'sea', 'rail', 'multimodal'];
+    private const SUBDEPARTMENTS = ['road', 'air', 'sea', 'rail', 'multimodal'];
 
     public function companies(User $user): Builder
     {
@@ -51,6 +50,18 @@ final class CompanyTeamAccess
         abort_unless($manage ? $this->manages($user, $company) : $this->role($user, $company) !== null, 403);
     }
 
+    /** A starting filter only. Generalist roles see every transport mode. */
+    public function defaultTransportMode(User $user, int $company): ?string
+    {
+        return match ($this->role($user, $company)) {
+            'driver' => 'road',
+            'customs_officer' => 'customs',
+            'warehouse' => 'warehouse',
+            default => null,
+        };
+    }
+
+    /** Only used by the historical 2026_11_05 migration to preserve old membership data. */
     public function organization(object $membership): array
     {
         $decode = fn ($v) => is_array($v) ? $v : (json_decode($v ?? '[]', true) ?: []);

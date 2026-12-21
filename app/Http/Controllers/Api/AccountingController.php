@@ -60,7 +60,7 @@ final class AccountingController extends Controller
     private function companyList(Request $r)
     {
         $team = app(\App\Services\CompanyTeamAccess::class);
-        $companies = $team->companies($r->user())->orderByRaw('CASE WHEN owner_user_id = ? THEN 0 WHEN id IN (SELECT company_id FROM company_user WHERE user_id = ? AND status = ?) THEN 1 ELSE 2 END', [$r->user()->id, $r->user()->id, 'active'])->orderBy('name')->get(['id', 'name', 'owner_user_id']);
+        $companies = $team->companies($r->user())->orderByRaw('CASE WHEN owner_user_id = ? THEN 0 WHEN id IN (SELECT company_id FROM company_user WHERE user_id = ? AND status = ?) THEN 1 ELSE 2 END', [$r->user()->id, $r->user()->id, 'active'])->orderBy('name')->get(['id', 'name', 'owner_user_id', 'logo_url', 'warehouse_first']);
         foreach ($companies as $company) {
             $company->setAttribute('membership_role', $team->role($r->user(), $company->id));
             $company->setAttribute('can_manage_team', $team->manages($r->user(), $company->id));
@@ -83,13 +83,41 @@ final class AccountingController extends Controller
             'configured' => DB::table('accounting_settings')->where('company_id', $id)->exists()]);
     }
 
-    public function permissions(Request $r): JsonResponse
+    private function permissionCompany(Request $r): int
     {
         $id = (int) $r->route('company');
         abort_if(BusinessWorkspace::isPersonal($id), 404);
         $company = $this->access->member($r->user(), $id);
         abort_unless($r->user()->isSuperAdminOrMaster() || (int) $company->owner_user_id === (int) $r->user()->id, 403);
-        $data = $r->validate(['user_id' => ['required', 'integer', 'exists:users,id'], 'abilities' => ['required', 'array'],
+        return $id;
+    }
+
+    public function permissionMembers(Request $r): JsonResponse
+    {
+        $id = $this->permissionCompany($r);
+        $members = User::query()
+            ->where(function ($query) use ($id) {
+                $query->whereIn('users.id', DB::table('companies')->where('id', $id)->select('owner_user_id'))
+                    ->orWhereIn('users.id', DB::table('company_user')->where('company_id', $id)
+                        ->where('status', 'active')->select('user_id'));
+            })
+            ->leftJoin('accounting_permissions as p', function ($join) use ($id) {
+                $join->on('p.user_id', '=', 'users.id')->where('p.company_id', $id);
+            })
+            ->orderBy('users.name')
+            ->get(['users.id', 'users.name', 'users.email', 'p.abilities'])
+            ->map(fn ($user) => [
+                'id' => $user->id, 'name' => $user->name, 'email' => $user->email,
+                'abilities' => json_decode($user->abilities ?? '[]', true) ?: [],
+            ]);
+
+        return $this->response($members);
+    }
+
+    public function permissions(Request $r): JsonResponse
+    {
+        $id = $this->permissionCompany($r);
+        $data = $r->validate(['user_id' => ['required', 'integer', 'exists:users,id'], 'abilities' => ['present', 'array'],
             'abilities.*' => [Rule::in(AccountingAccess::ABILITIES)]]);
         $user = User::findOrFail($data['user_id']);
         $this->access->member($user, $id);

@@ -25,6 +25,8 @@ class OperationalComplianceTest extends TestCase
         Schema::create('accounting_permissions', fn (Blueprint $t) => [$t->id(), $t->unsignedBigInteger('company_id'), $t->unsignedBigInteger('user_id'), $t->json('abilities')]);
         Schema::create('ops_orders', fn (Blueprint $t) => [$t->id(), $t->unsignedBigInteger('company_id'), $t->unsignedBigInteger('workspace_id')->nullable(), $t->unsignedBigInteger('load_id')->nullable(), $t->string('status'), $t->string('reference')]);
         Schema::create('documents', function (Blueprint $t) {
+            $t->string('type')->nullable(); $t->string('reference')->nullable();
+            $t->string('mime_type')->nullable(); $t->unsignedBigInteger('size_bytes')->nullable();
             $t->id(); $t->string('name')->nullable(); $t->string('path')->nullable(); $t->unsignedBigInteger('uploaded_by_user_id')->nullable();
             foreach (['load_id','load_draft_id','vehicle_id','user_id'] as $key) $t->unsignedBigInteger($key)->nullable();
             $t->timestamps();
@@ -141,6 +143,38 @@ class OperationalComplianceTest extends TestCase
         $this->update([['key'=>'invented','status'=>'completed']])->assertUnprocessable();
         DB::table('ops_orders')->where('id',1)->update(['status'=>'closed']);
         $this->update([['key'=>'booking','status'=>'completed']])->assertUnprocessable();
+    }
+
+    public function test_typed_company_uploads_are_private_and_match_the_selected_activity(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $url = '/api/accounting/1/verifications';
+        $data = ['country_code' => 'BA', 'capability' => 'warehouse', 'activity' => 'domestic'];
+        $upload = fn () => \Illuminate\Http\UploadedFile::fake()->create('permit.pdf', 12, 'application/pdf');
+        $this->postJson($url, $data + ['attachments' => [
+            ['kind' => 'carrier_licence', 'file' => $upload()],
+        ]])->assertUnprocessable();
+        $this->postJson($url, $data + ['attachments' => [
+            ['kind' => 'registration', 'file' => $upload(), 'reference' => 'REG-12'],
+            ['kind' => 'customs_warehouse', 'file' => $upload()],
+        ]])->assertCreated()->assertJsonPath('data.status', 'submitted');
+        $row = $this->getJson('/api/accounting/1/country-profile')->assertOk()->json('data.verifications.0');
+        $this->assertCount(2, $row['documents']);
+        $this->assertSame('verification_registration', $row['documents'][0]['type']);
+        $this->assertSame('REG-12', $row['documents'][0]['reference']);
+        $this->postJson($url, array_replace($data, ['capability' => 'carrier', 'document_ids' => $row['document_ids']]))
+            ->assertUnprocessable();
+        $this->postJson($url, $data + ['document_ids' => $row['document_ids'], 'attachments' => [
+            ['kind' => 'warehouse_use', 'file' => $upload()],
+        ]])->assertCreated();
+        $this->getJson('/api/accounting/1/country-profile')->assertOk()
+            ->assertJsonCount(3, 'data.verifications.0.documents')->assertJsonCount(2, 'data.verifications.1.documents');
+        $this->assertArrayNotHasKey('path', $row['documents'][0]);
+        $id = $row['document_ids'][0];
+        $this->assertNull(\App\Models\Document::find($id));
+        $this->get("/api/accounting/1/verification-documents/$id")->assertOk();
+        $this->actor(2);
+        $this->get("/api/accounting/1/verification-documents/$id")->assertForbidden();
     }
 
     public function test_private_evidence_is_hidden_from_generic_documents_and_hash_checked(): void

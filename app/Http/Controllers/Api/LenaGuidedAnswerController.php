@@ -15,6 +15,7 @@ use App\Services\AiCallLogger;
 use App\Services\LenaGuidedAnswerResponder;
 use App\Services\LenaLoadQuestionnaire;
 use App\Services\LoadDraftScanMapper;
+use App\Services\WarehouseCompanyScope;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -307,13 +308,7 @@ class LenaGuidedAnswerController extends Controller
             return null;
         }
 
-        $query = Warehouse::query()->whereKey($warehouseId);
-        if (! $user->isSuperAdminOrMaster()) {
-            $ownerIds = $user->companies()->pluck('companies.owner_user_id')->push($user->id)->unique();
-            $query->whereIn('user_id', $ownerIds);
-        }
-
-        return $query->first();
+        return app(WarehouseCompanyScope::class)->accessible($user)->find($warehouseId);
     }
 
     private function persistStorageDraft(Conversation $conversation, array $draft): void

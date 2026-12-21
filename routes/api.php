@@ -135,6 +135,7 @@ Route::middleware(['auth:sanctum', 'lena.guest', \App\Http\Middleware\EnsureFlee
     Route::prefix('accounting/{company}')->whereNumber('company')->middleware(\App\Http\Middleware\InitializePersonalWorkspace::class)->controller(\App\Http\Controllers\Api\AccountingController::class)->group(function (): void {
         Route::get('context', 'context');
         Route::get('overview', 'overview');
+        Route::get('permissions', 'permissionMembers');
         Route::post('permissions', 'permissions');
         Route::post('settings', 'settings');
         Route::post('accounts', 'account');
@@ -298,6 +299,7 @@ Route::middleware(['auth:sanctum', 'lena.guest', \App\Http\Middleware\EnsureFlee
         Route::get('warehouse/overview', [WarehouseController::class, 'overview']);
         Route::get('load-planning/racks/warehouse', [WarehouseController::class, 'rackStock']);
         Route::get('warehouses/{warehouse}/status', [WarehouseController::class, 'status']);
+        Route::patch('warehouses/{warehouse}/company', [WarehouseController::class, 'linkCompany']);
         Route::post('warehouses', [WarehouseController::class, 'store']);
         Route::put('warehouses/{warehouse}', [WarehouseController::class, 'update']);
         Route::delete('warehouses/{warehouse}', [WarehouseController::class, 'destroy']);
@@ -400,6 +402,7 @@ Route::middleware(['auth:sanctum', 'lena.guest', \App\Http\Middleware\EnsureFlee
     Route::group([], function (): void {
         Route::post('company-invitations/accept', [CompanyInvitationController::class, 'accept'])->middleware('throttle:20,1');
         Route::get('team-role-options', [RoleController::class, 'teamOptions']);
+        Route::get('company-memberships/licences', [CompanyMembershipController::class, 'licences']);
         Route::get('company-invitations/available-users', [CompanyInvitationController::class, 'availableUsers']);
         Route::apiResources([
             'company-memberships' => CompanyMembershipController::class,

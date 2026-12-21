@@ -7,10 +7,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class CompanyMembership extends BaseModel
 {
     protected $table = 'company_user';
+    protected $hidden = ['departments', 'business_departments', 'subdepartments'];
 
     protected function casts(): array
     {
-        return ['joined_at' => 'datetime','departments'=>'array','business_departments'=>'array','subdepartments'=>'array'];
+        return ['joined_at' => 'datetime'];
     }
 
     public function company(): BelongsTo

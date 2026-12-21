@@ -7,6 +7,7 @@ use App\Models\Company;
 use App\Models\Customer;
 use App\Models\Load;
 use App\Models\Offer;
+use App\Services\WarehouseCompanyScope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -217,6 +218,7 @@ class LoadController extends CrudController
             'requirements' => ['sometimes', 'string', 'max:500'],
             'profile_customer_id' => ['sometimes', 'integer', 'exists:customers,id'],
             'profile_company_id' => ['sometimes', 'integer', 'exists:companies,id'],
+            'business_workspace_id' => ['sometimes', 'integer', 'min:1'],
             'profile_driver_user_id' => ['sometimes', 'integer', 'exists:users,id'],
             // Freight-exchange filter bar: route, cargo nature, equipment, stop windows and assignment.
             'pickup_country' => ['sometimes', 'nullable', 'string', 'max:100'],
@@ -265,6 +267,17 @@ class LoadController extends CrudController
                     $customerLoads->orWhere('customer_user_id', $customer->user_id);
                 }
             });
+        }
+        if ($request->filled('business_workspace_id')) {
+            $workspace = $request->integer('business_workspace_id');
+            $user = $request->user();
+            abort_unless($user, 401);
+            if ($workspace === \App\Services\Accounting\BusinessWorkspace::personalId((int) $user->id)) {
+                $query->whereNull('company_id')->where('customer_user_id', $user->id);
+            } else {
+                app(\App\Services\CompanyTeamAccess::class)->authorize($user, $workspace);
+                $query->where('company_id', $workspace);
+            }
         }
         if ($request->filled('profile_company_id')) {
             $query->where('company_id', $request->integer('profile_company_id'));
@@ -759,7 +772,13 @@ class LoadController extends CrudController
         if (in_array($request->user()?->role?->name, ['user', 'driver'], true)) {
             $data['customer_user_id'] = $request->user()->id;
         }
-        if ($request->user()?->isSuperAdminOrMaster()) {
+        // An explicit null is the personal workspace. Only legacy clients omit the choice.
+        $workspaceSelected = array_key_exists('company_id', $data);
+        if (isset($data['company_id'])) {
+            abort_unless(app(\App\Services\CompanyTeamAccess::class)->companies($request->user())
+                ->whereKey($data['company_id'])->exists(), 403);
+        }
+        if (!$workspaceSelected && $request->user()?->isSuperAdminOrMaster()) {
             $demoCompanyId = Company::query()
                 ->where('slug', 'smartfreight-logistics-hub')
                 ->value('id');
@@ -777,7 +796,7 @@ class LoadController extends CrudController
             abort_if(!empty($data['company_id']) && (int) $data['company_id'] !== $crmScope, 422);
             $data['company_id'] = $crmScope;
         }
-        if (!$personalCrm && in_array($request->user()?->role?->name, ['company', 'manager', 'dispatcher', 'customs_officer'], true) && empty($data['company_id'])) {
+        if (!$workspaceSelected && !$personalCrm && in_array($request->user()?->role?->name, ['company', 'manager', 'dispatcher', 'customs_officer'], true) && empty($data['company_id'])) {
             $ownCompanyId = $request->user()->companies()->value('companies.id');
 
             if ($ownCompanyId) {
@@ -920,10 +939,6 @@ class LoadController extends CrudController
             );
 
             $user = $request->user();
-            if ($load->for_storage || $load->transport_type === 'warehouse') {
-                $ownerIds = $user->companies()->pluck('companies.owner_user_id')->push($user->id)->unique();
-                abort_unless($user->isSuperAdminOrMaster() || \App\Models\Warehouse::query()->whereKey($data['warehouse_id'])->whereIn('user_id', $ownerIds)->exists(), 403, 'You can only reserve storage in your own warehouse.');
-            }
             $companyId = null;
             $driverUserId = null;
 
@@ -931,7 +946,7 @@ class LoadController extends CrudController
                 $companyId = $load->company_id ?? $user->driver?->primary_company_id;
                 $driverUserId = $user->id;
             } elseif (in_array($role, ['company', 'manager', 'dispatcher', 'customs_officer'], true)) {
-                $myCompanyIds = $user->companies()->pluck('companies.id');
+                $myCompanyIds = app(\App\Services\CompanyTeamAccess::class)->companies($user)->pluck('companies.id');
                 abort_if($myCompanyIds->isEmpty(), 422, 'You are not linked to a company.');
                 $companyId = $data['company_id'] ?? $myCompanyIds->first();
                 abort_unless($myCompanyIds->contains($companyId), 403, 'You can only book for your own company.');
@@ -943,6 +958,11 @@ class LoadController extends CrudController
                     : ($data['driver_user_id'] ?? null);
             } else {
                 abort(403, 'You are not allowed to book loads.');
+            }
+
+            if ($load->for_storage || $load->transport_type === 'warehouse') {
+                $facilities = app(WarehouseCompanyScope::class)->accessible($user, $role === 'driver' ? null : $companyId);
+                abort_unless($facilities->whereKey($data['warehouse_id'])->exists(), 403, 'Warehouse unavailable for this company.');
             }
 
             abort_if(Offer::query()
