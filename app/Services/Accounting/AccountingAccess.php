@@ -27,9 +27,11 @@ final class AccountingAccess
             return array_values(array_diff(self::ABILITIES, ['integrations', 'pos']));
         }
 
-        $this->member($user, $companyId);
+        $company = $this->member($user, $companyId);
 
-        if ($user->isSuperAdminOrMaster()) return self::ABILITIES;
+        // The company owner implicitly holds every accounting ability; they never
+        // have to grant permissions to themselves. Everyone else reads the grant table.
+        if ($user->isSuperAdminOrMaster() || (int) $company->owner_user_id === (int) $user->id) return self::ABILITIES;
 
         return json_decode(DB::table('accounting_permissions')->where('company_id', $companyId)
             ->where('user_id', $user->id)->value('abilities') ?? '[]', true) ?: [];
