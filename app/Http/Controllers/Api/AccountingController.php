@@ -76,11 +76,15 @@ final class AccountingController extends Controller
         $company = $personal ? BusinessWorkspace::personal($r->user())
             : $this->access->member($r->user(), $id)->only(['id', 'name', 'owner_user_id']);
 
+        $settings = DB::table('accounting_settings')->where('company_id', $id)->first();
+
         return $this->response(['company' => $company, 'personal' => $personal,
             'abilities' => $abilities, 'available_abilities' => $personal ? $abilities : AccountingAccess::ABILITIES,
             'can_manage_permissions' => ! $personal && ($r->user()->isSuperAdminOrMaster() || (int) $company['owner_user_id'] === (int) $r->user()->id),
             'user_id' => $r->user()->id,
-            'configured' => DB::table('accounting_settings')->where('company_id', $id)->exists()]);
+            'configured' => (bool) $settings,
+            'pos_enabled' => $settings ? (bool) ($settings->pos_enabled ?? true) : true,
+            'pos_currency' => $settings ? ($settings->pos_currency ?? $settings->base_currency) : null]);
     }
 
     private function permissionCompany(Request $r): int
@@ -188,7 +192,7 @@ final class AccountingController extends Controller
     public function settings(Request $r): JsonResponse
     {
         $id = $this->company($r, 'setup');
-        $data = $r->validate(['jurisdiction' => ['required', Rule::in(['FBiH', 'RS', 'BD'])], 'base_currency' => ['required', 'regex:/^[A-Z]{3}$/'], 'invoice_prefix' => ['required', 'regex:/^[A-Z0-9-]{1,40}$/']]);
+        $data = $r->validate(['jurisdiction' => ['required', Rule::in(['FBiH', 'RS', 'BD'])], 'base_currency' => ['required', 'regex:/^[A-Z]{3}$/'], 'invoice_prefix' => ['required', 'regex:/^[A-Z0-9-]{1,40}$/'], 'pos_enabled' => ['sometimes', 'boolean'], 'pos_currency' => ['sometimes', 'nullable', 'regex:/^[A-Z]{3}$/']]);
         DB::transaction(function () use ($id, $data, $r) {
             BusinessWorkspace::lock($id);
             $previous = DB::table('accounting_settings')->where('company_id', $id)->first();
