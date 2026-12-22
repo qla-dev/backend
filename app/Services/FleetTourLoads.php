@@ -11,6 +11,8 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class FleetTourLoads
 {
+    private const COLUMNS = ['loads.id', 'shipments.tracking_number', 'loads.booking_reference', 'loads.title'];
+
     private function available(int $company): Builder
     {
         return DB::table('loads')->where(function (Builder $query) use ($company): void {
@@ -21,11 +23,13 @@ final class FleetTourLoads
 
     public function search(int $company, string $search): Collection
     {
-        return $this->available($company)->where(function (Builder $query) use ($search): void {
-            foreach (['tracking_number', 'booking_reference', 'title'] as $column) {
-                $query->orWhere($column, 'like', '%'.$search.'%');
-            }
-        })->latest('id')->limit(30)->get(['id', 'tracking_number', 'booking_reference', 'title']);
+        return $this->available($company)
+            ->leftJoin('shipments', 'shipments.load_id', '=', 'loads.id')
+            ->where(function (Builder $query) use ($search): void {
+                $query->where('shipments.tracking_number', 'like', '%'.$search.'%')
+                    ->orWhere('loads.booking_reference', 'like', '%'.$search.'%')
+                    ->orWhere('loads.title', 'like', '%'.$search.'%');
+            })->latest('loads.id')->limit(30)->get(self::COLUMNS);
     }
 
     public function replace(int $company, int $tour, array $ids): void
@@ -38,15 +42,32 @@ final class FleetTourLoads
         }
     }
 
+    private function linked(int $company, array $tourIds): Builder
+    {
+        return $this->available($company)
+            ->join('fleet_tour_loads as link', 'link.load_id', '=', 'loads.id')
+            ->whereIn('link.tour_id', $tourIds);
+    }
+
+    public function countsForTours(int $company, array $tourIds): Collection
+    {
+        return $this->linked($company, $tourIds)->groupBy('link.tour_id')
+            ->selectRaw('link.tour_id, count(*) as total')->pluck('total', 'tour_id');
+    }
+
     public function forTours(int $company, array $tourIds): Collection
     {
         if ($tourIds === []) {
             return collect();
         }
 
-        $loads = $this->available($company)->join('fleet_tour_loads as link', 'link.load_id', '=', 'loads.id')
-            ->whereIn('link.tour_id', $tourIds)->orderBy('link.position')
-            ->get(['link.tour_id', 'loads.id', 'loads.tracking_number', 'loads.booking_reference', 'loads.title']);
+        $loads = $this->linked($company, $tourIds)
+            ->leftJoin('shipments', 'shipments.load_id', '=', 'loads.id')
+            ->orderBy('link.position')->get(['link.tour_id', ...self::COLUMNS]);
+        if ($loads->isEmpty()) {
+            return collect();
+        }
+
         $stops = DB::table('load_stops')->whereIn('load_id', $loads->pluck('id')->unique())
             ->whereNotNull('latitude')->whereNotNull('longitude')->orderBy('position')
             ->get(['load_id', 'latitude', 'longitude'])->groupBy('load_id');

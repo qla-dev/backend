@@ -108,6 +108,7 @@ class AuthController extends Controller
             'cover_url' => ['nullable', 'url', 'max:255'],
             'headline' => ['nullable', 'string', 'max:255'], 'bio' => ['nullable', 'string', 'max:3000'],
             'have_fleet' => ['sometimes', 'boolean'],
+            'fleet_tracking_mode' => ['sometimes', 'required', 'string', Rule::in(['loads', 'tours', 'both'])],
             'have_warehouse' => ['sometimes', 'boolean'],
             'password' => ['sometimes', 'string', 'min:8'],
             'role_id' => ['sometimes', 'integer', Rule::exists('roles', 'id')->where(fn ($query) => $query->whereNotIn('name', [...Role::PROTECTED_NAMES, 'manager', 'dispatcher', 'customs_officer']))],

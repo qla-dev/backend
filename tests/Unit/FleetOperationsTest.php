@@ -61,6 +61,47 @@ class FleetOperationsTest extends CompanyTeamAccessTest
         self::assertSame(0, DB::table('fleet_tour_loads')->count());
     }
 
+    public function test_tour_list_counts_and_details_use_shipment_tracking_numbers(): void
+    {
+        Schema::table('loads', function (Blueprint $t) {
+            $t->string('booking_reference')->nullable();
+            $t->string('title')->nullable();
+        });
+        Schema::create('shipments', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('load_id')->unique();
+            $t->string('tracking_number');
+        });
+        Schema::create('load_stops', function (Blueprint $t) {
+            $t->unsignedBigInteger('load_id');
+            $t->integer('position');
+            $t->double('latitude');
+            $t->double('longitude');
+        });
+        $controller = app(FleetOperationsController::class);
+        $first = $this->tour();
+        $this->tour(['tour_code' => 'CA-02']);
+        DB::table('shipments')->insert(['load_id' => 1, 'tracking_number' => 'FB-TRACK']);
+        DB::table('loads')->where('id', 2)->update(['booking_reference' => 'BOOK-2']);
+        DB::table('fleet_tour_loads')->insert([
+            ['tour_id' => $first, 'load_id' => 1, 'position' => 0],
+            ['tour_id' => $first, 'load_id' => 2, 'position' => 1],
+        ]);
+
+        $list = fn ($option) => $controller->tourList($this->req(1, [$option => 1]), 1)->getData(true)['data']['data'];
+        $summary = $list('with_load_count');
+        self::assertSame([2, 0], array_column($summary, 'load_count'));
+        self::assertArrayNotHasKey('loads', $summary[0]);
+        $map = $list('with_loads');
+        self::assertSame(['FB-TRACK', null], array_column($map[0]['loads'], 'tracking_number'));
+        self::assertSame([], $map[1]['loads']);
+        $detail = $controller->tourDetail($this->req(1), 1, $first)->getData(true)['data'];
+        self::assertSame($map[0]['loads'], $detail['loads']);
+        $options = fn ($query) => $controller->tourLoadOptions($this->req(1, ['search' => $query]), 1)->getData(true)['data'];
+        self::assertSame([1], array_column($options('TRACK'), 'id'));
+        self::assertSame([2], array_column($options('BOOK'), 'id'));
+    }
+
     public function test_confirmed_tour_can_be_reassigned_with_audited_reopening(): void
     {
         $id = $this->tour(['status'=>'completed','plate'=>'TEST-001','locked_by'=>1,'locked_at'=>now()]);

@@ -262,6 +262,12 @@ class FleetOperationsController extends Controller
                 $tour->loads = $loads->get($tour->id, collect());
                 return $tour;
             });
+        } elseif ($r->boolean('with_load_count')) {
+            $counts = app(FleetTourLoads::class)->countsForTours($company, $page->getCollection()->pluck('id')->all());
+            $page->through(function ($tour) use ($counts) {
+                $tour->load_count = (int) $counts->get($tour->id, 0);
+                return $tour;
+            });
         }
         return $this->ok($page);
     }
