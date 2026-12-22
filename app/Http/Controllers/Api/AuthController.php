@@ -13,6 +13,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -103,7 +104,8 @@ class AuthController extends Controller
             'name' => ['sometimes', 'string', 'max:255'],
             'email' => ['sometimes', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
             'phone' => ['nullable', 'string', 'max:50'], 'language' => ['nullable', 'string', 'max:5'],
-            'country_code' => ['nullable', 'string', 'size:2'], 'avatar_url' => ['nullable', 'url'],
+            'country_code' => ['nullable', 'string', 'size:2'], 'avatar_url' => ['nullable', 'url', 'max:255'],
+            'cover_url' => ['nullable', 'url', 'max:255'],
             'headline' => ['nullable', 'string', 'max:255'], 'bio' => ['nullable', 'string', 'max:3000'],
             'have_fleet' => ['sometimes', 'boolean'],
             'have_warehouse' => ['sometimes', 'boolean'],
@@ -161,6 +163,27 @@ class AuthController extends Controller
         });
 
         return response()->json(['message' => 'Profile updated.', 'data' => (new EntityResource($user->load(['role', 'companies', 'driver', 'customerProfile'])))->resolve($request), 'meta' => [], 'errors' => []]);
+    }
+
+    /**
+     * Store an uploaded profile image (avatar or cover) on the public disk and return its URL.
+     * The URL is absolute (filesystems.public.url = APP_URL.'/storage'), so it passes the url
+     * validation on updateProfile and fits the 255-char avatar_url/cover_url columns.
+     */
+    public function uploadImage(Request $request): JsonResponse
+    {
+        $request->validate([
+            'image' => ['required', 'image', 'mimes:jpg,jpeg,png,webp,gif', 'max:5120'],
+        ]);
+
+        $path = $request->file('image')->store('profile', 'public');
+
+        return response()->json([
+            'message' => 'Image uploaded.',
+            'data' => ['url' => Storage::disk('public')->url($path)],
+            'meta' => [],
+            'errors' => [],
+        ]);
     }
 
     public function logout(Request $request): JsonResponse

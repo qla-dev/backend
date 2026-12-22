@@ -97,6 +97,7 @@ Route::prefix('auth')->group(function (): void {
     Route::middleware(['auth:sanctum', 'lena.guest', \App\Http\Middleware\EnsureFleetResourceScope::class, \App\Http\Middleware\GuardFormDraftSubmission::class])->group(function (): void {
         Route::get('me', [AuthController::class, 'me']);
         Route::put('profile', [AuthController::class, 'updateProfile']);
+        Route::post('profile/image', [AuthController::class, 'uploadImage']);
         Route::post('logout', [AuthController::class, 'logout']);
     });
 });
