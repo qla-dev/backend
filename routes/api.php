@@ -412,6 +412,31 @@ Route::middleware(['auth:sanctum', 'lena.guest', \App\Http\Middleware\EnsureFlee
         ]);
     });
 
+    // Workforce / HR suite (leave, time, shifts, payroll, hiring). Every row is company-scoped and
+    // authorised inside WorkforceController; the role gate here is the cheap first filter.
+    Route::middleware('role:company,manager,dispatcher,customs_officer,superadmin,master')->group(function (): void {
+        Route::post('leave-requests/{id}/approve', [\App\Http\Controllers\Api\LeaveRequestController::class, 'approve'])->whereNumber('id');
+        Route::post('leave-requests/{id}/reject', [\App\Http\Controllers\Api\LeaveRequestController::class, 'reject'])->whereNumber('id');
+        Route::post('payroll-runs/{id}/execute', [\App\Http\Controllers\Api\PayrollRunController::class, 'execute'])->whereNumber('id');
+        Route::post('hiring-workflows/{id}/advance', [\App\Http\Controllers\Api\HiringWorkflowController::class, 'advance'])->whereNumber('id');
+        Route::post('hiring-workflows/{id}/approve', [\App\Http\Controllers\Api\HiringWorkflowController::class, 'approve'])->whereNumber('id');
+        Route::post('hiring-workflows/{id}/reject', [\App\Http\Controllers\Api\HiringWorkflowController::class, 'reject'])->whereNumber('id');
+        Route::post('offboarding-cases/{id}/advance', [\App\Http\Controllers\Api\OffboardingCaseController::class, 'advance'])->whereNumber('id');
+        Route::post('offboarding-cases/{id}/complete', [\App\Http\Controllers\Api\OffboardingCaseController::class, 'complete'])->whereNumber('id');
+        Route::post('offboarding-cases/{id}/cancel', [\App\Http\Controllers\Api\OffboardingCaseController::class, 'cancel'])->whereNumber('id');
+        Route::apiResources([
+            'leave-types' => \App\Http\Controllers\Api\LeaveTypeController::class,
+            'leave-requests' => \App\Http\Controllers\Api\LeaveRequestController::class,
+            'time-entries' => \App\Http\Controllers\Api\TimeEntryController::class,
+            'shift-types' => \App\Http\Controllers\Api\ShiftTypeController::class,
+            'shift-assignments' => \App\Http\Controllers\Api\ShiftAssignmentController::class,
+            'payroll-runs' => \App\Http\Controllers\Api\PayrollRunController::class,
+            'payroll-items' => \App\Http\Controllers\Api\PayrollItemController::class,
+            'hiring-workflows' => \App\Http\Controllers\Api\HiringWorkflowController::class,
+            'offboarding-cases' => \App\Http\Controllers\Api\OffboardingCaseController::class,
+        ]);
+    });
+
     Route::apiResource('fleet-access', FleetAccessController::class)->middleware('role:company,manager,superadmin,master');
 
     // The access table owns this one outright: finance and the superadmin work the ledger, a company
