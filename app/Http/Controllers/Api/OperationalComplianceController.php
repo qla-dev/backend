@@ -292,11 +292,13 @@ final class OperationalComplianceController extends Controller
             if ($manage) {
                 $ids = $verifications->where('capability', '!=', 'driver')
                     ->flatMap(fn ($row) => json_decode($row->document_ids, true))->unique();
-                // Keep file paths private. Only the scoped download endpoint serves the bytes.
-                $evidence = DB::table('compliance_document_links as links')
-                    ->join('documents as d', 'd.id', '=', 'links.document_id')
-                    ->where('links.company_id', $company)->whereIn('links.document_id', $ids)
-                    ->get(['d.id', 'd.type', 'd.name', 'd.reference', 'd.size_bytes'])->keyBy('id');
+                if ($ids->isNotEmpty()) {
+                    // Keep file paths private. Only the scoped download endpoint serves the bytes.
+                    $evidence = DB::table('compliance_document_links as links')
+                        ->join('documents as d', 'd.id', '=', 'links.document_id')
+                        ->where('links.company_id', $company)->whereIn('links.document_id', $ids)
+                        ->get(['d.id', 'd.type', 'd.name', 'd.reference', 'd.size_bytes'])->keyBy('id');
+                }
             }
             foreach ($verifications as $v) {
                 $v->document_ids = $manage ? json_decode($v->document_ids, true) : [];
