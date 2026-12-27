@@ -6,6 +6,7 @@ use App\Models\ShipmentWorkspace;
 use App\Services\Accounting\AccountingLedger;
 use App\Services\Accounting\AccountingPayments;
 use App\Services\OperationalCompliance;
+use App\Services\Ops\OperationsPlan;
 use App\Services\Ops\TransportFlow;
 use App\Services\Ops\TransportSettlement;
 use Illuminate\Database\Schema\Blueprint;
@@ -146,6 +147,65 @@ class TransportFlowTest extends OpsWorkOrderTest
         self::assertSame(1,$state['template_version']);self::assertContains('custom_review',array_column($state['items'],'key'));self::assertNotContains('different_review',array_column($state['items'],'key'));
         $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
         $this->apiCall('ops/orders/1/transport-flow','PATCH',['revision'=>1,'transport_type'=>'road','legs'=>[],'transit'=>[]],2);
+    }
+
+    public function test_booking_applies_exact_variant_and_keeps_it_after_republication(): void
+    {
+        Schema::table('loads', fn (Blueprint $table) => $table->string('cargo_type')->nullable());
+        DB::table('loads')->where('id', 3)->update(['cargo_type' => 'FTL']);
+
+        $standard = $this->apiCall('ops/checklist-versions', 'POST', [
+            'transport_type' => 'road',
+            'items' => [['key' => 'standard_review', 'label' => 'Standard review']],
+        ]);
+        $publishVariant = fn (string $label) => $this->apiCall('ops/checklist-versions', 'POST', [
+            'transport_type' => 'road', 'variant' => 'FTL',
+            'items' => [['key' => 'arrival_review', 'label' => $label, 'phase' => 'delivery', 'required_documents' => ['POD']]],
+        ]);
+        $published = $publishVariant('Arrival review');
+        $fallback = app(OperationalCompliance::class)->selectTemplate(1, 'road', 'LTL');
+        $this->assertSame($standard['data']['version'], (int) $fallback->version);
+        $workspace = $this->book();
+        $this->assertSame('Arrival review', collect($workspace->fresh()->operational_checklist)->firstWhere('key', 'arrival_review')['label']);
+        $publishVariant('New arrival review');
+
+        $state = $this->apiCall('ops/orders/1/compliance')['data']['checklist'];
+        $this->assertSame($published['data']['version'], $state['template_version']);
+        $this->assertNotContains('standard_review', array_column($state['items'], 'key'));
+        $task = collect($state['items'])->firstWhere('key', 'arrival_review');
+        $this->assertSame(['Arrival review', ['POD'], 'review'], [$task['label'], $task['required_documents'], $task['required_for_status']]);
+    }
+
+    public function test_booking_uses_company_standard_for_storage_load(): void
+    {
+        DB::table('companies')->insert(['id' => 2, 'owner_user_id' => 1, 'name' => 'Storage company']);
+        DB::table('loads')->where('id', 3)->update(['for_storage' => true]);
+        $this->apiCall('ops/checklist-versions', 'POST', [
+            'transport_type' => 'warehouse',
+            'items' => [['key' => 'forwarder_review', 'label' => 'Forwarder review']],
+        ]);
+        $version = DB::table('ops_checklist_versions')->insertGetId([
+            'company_id' => 2, 'version' => 1, 'transport_type' => 'warehouse', 'created_by' => 1,
+            'items' => json_encode([['key' => 'storage_review', 'label' => 'Storage review']]),
+        ]);
+        $workspace = $this->book(2);
+        $this->assertSame(['storage_review'], array_column($workspace->fresh()->operational_checklist, 'key'));
+        $this->assertSame($version, (int) DB::table('ops_operational_state')->value('template_id'));
+    }
+
+    public function test_built_in_templates_cover_each_mode_without_duplicate_booking_tasks(): void
+    {
+        $plans = app(OperationsPlan::class);
+        $versions = $this->apiCall('ops/checklist-versions')['data'];
+        $this->assertSame(TransportFlow::MODES, array_column($versions, 'transport_type'));
+        foreach ($versions as $version) {
+            $load = new \App\Models\Load(['transport_type' => $version['transport_type']]);
+            $offer = new \App\Models\Offer(['company_id' => 1]);
+            $booking = $plans->booking($load, $offer, 1);
+            $items = $plans->applyBookingTemplate($booking, $version['items'], 1);
+            $this->assertGreaterThan(2, count($items));
+            $this->assertSame(array_column($booking, 'key'), array_column($items, 'key'));
+        }
     }
     public function test_api_requires_evidence_and_detects_modified_document(): void
     {

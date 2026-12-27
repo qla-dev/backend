@@ -6,6 +6,7 @@ use App\Models\Load;
 use App\Models\ShipmentWorkspace;
 use App\Services\Accounting\BusinessWorkspace;
 use App\Services\Ops\OperationsPlan;
+use App\Services\Ops\TransportFlow;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -21,23 +22,40 @@ final class OperationalCompliance
             ['Potvrda posla','Roba i dokumenti','Preuzimanje','Dolazak','Isporuka / POD']);
     }
 
-    public function initialize(object $order): void
+    public function initialize(object $order, ?ShipmentWorkspace $newWorkspace = null): void
     {
         $template = $this->templateFor($order);
-        DB::table('ops_operational_state')->insertOrIgnore(['order_id' => $order->id, 'company_id' => $order->company_id,
+        $created = DB::table('ops_operational_state')->insertOrIgnore(['order_id' => $order->id, 'company_id' => $order->company_id,
             'revision' => 0, 'template_id' => $template?->id, 'items' => $order->workspace_id ? null : ($template?->items ?? json_encode($this->defaults())),
             'context' => '{}', 'created_at' => now(), 'updated_at' => now()]);
+        if ($created && $newWorkspace && $template) {
+            $items = json_decode($newWorkspace->getAttributes()['operational_checklist'] ?? '[]', true) ?: [];
+            $tasks = json_decode($template->items, true) ?: [];
+            $plan = app(OperationsPlan::class)->applyBookingTemplate($items, $tasks, $order->responsible_user_id ?? null);
+            $newWorkspace->update(['operational_checklist' => $plan]);
+        }
     }
 
     private function templateFor(object $order): ?object
     {
         if (!\Illuminate\Support\Facades\Schema::hasColumn('ops_checklist_versions','transport_type')) return DB::table('ops_checklist_versions')->where('company_id',$order->company_id)->latest('version')->first();
         $flow = \Illuminate\Support\Facades\Schema::hasTable('ops_transport_flows') ? DB::table('ops_transport_flows')->where('order_id',$order->id)->first() : null;
-        $mode = $flow?->transport_type ?? ($order->load_id ? DB::table('loads')->where('id',$order->load_id)->value('transport_type') : null) ?? (($order->template_id ?? null) ? DB::table('ops_service_templates')->where('id',$order->template_id)->value('transport_type') : null);
-        $variant = $flow?->variant;
-        // Unknown manual orders receive generic tasks, never another mode's most recent template.
-        return DB::table('ops_checklist_versions')->where('company_id',$order->company_id)->where('transport_type',$mode)->where('variant',$variant)->latest('version')->first()
-            ?? DB::table('ops_checklist_versions')->where('company_id',$order->company_id)->whereNull('transport_type')->whereNull('variant')->latest('version')->first();
+        $load = $order->load_id ? DB::table('loads')->find($order->load_id) : null;
+        $mode = $flow?->transport_type ?? (!empty($load->for_storage) ? 'warehouse' : ($load->transport_type ?? null))
+            ?? (($order->template_id ?? null) ? DB::table('ops_service_templates')->where('id', $order->template_id)->value('transport_type') : null);
+        if ($order->workspace_id) $mode ??= 'road';
+        $variant = $flow ? $flow->variant : TransportFlow::loadVariant($mode, $load->cargo_type ?? null);
+        return $this->selectTemplate((int) $order->company_id, $mode, $variant);
+    }
+
+    public function selectTemplate(int $company, ?string $mode, ?string $variant): ?object
+    {
+        $versions = DB::table('ops_checklist_versions')->where('company_id', $company)->latest('version');
+        $forMode = (clone $versions)->where('transport_type', $mode);
+
+        return (clone $forMode)->where('variant', $variant)->first()
+            ?? $forMode->whereNull('variant')->first()
+            ?? $versions->whereNull('transport_type')->whereNull('variant')->first();
     }
 
     public function blockers(object $order): array
@@ -151,9 +169,12 @@ final class OperationalCompliance
                 $item['assignment_source']='accepted_offer';
             }
         }unset($item);
+        $flowMode = \Illuminate\Support\Facades\Schema::hasTable('ops_transport_flows')
+            ? DB::table('ops_transport_flows')->where('order_id', $order->id)->value('transport_type') : null;
+        $mode = $flowMode ?? ($load?->for_storage ? 'warehouse' : ($load?->transport_type ?? $workspace?->load_snapshot['transport_type'] ?? 'road'));
         return ['revision' => (int) ($state?->revision ?? 0), 'fingerprint' => $fingerprint, 'template_version' => $template?->version ?? 'builtin-1',
             'source' => $workspace ? 'shipment_workspace' : 'ops_order', 'context' => $context,
-            'items' => $plan->project($items, \Illuminate\Support\Facades\Schema::hasTable('ops_transport_flows') ? (DB::table('ops_transport_flows')->where('order_id',$order->id)->value('transport_type') ?? ($load?->transport_type ?? $workspace?->load_snapshot['transport_type'] ?? 'road')) : ($load?->transport_type ?? $workspace?->load_snapshot['transport_type'] ?? 'road'), $context), 'workspace_id' => $order->workspace_id];
+            'items' => ChecklistStatusRequirements::withCategories($plan->project($items, $mode, $context)), 'workspace_id' => $order->workspace_id];
     }
 
     public function update(int $company, int $id, int $actor, array $data): array
@@ -214,10 +235,9 @@ final class OperationalCompliance
             }
             $values = $items->values()->all();
             if ($order->workspace_id) ShipmentWorkspace::findOrFail($order->workspace_id)->update(['operational_checklist' => $values]);
-            $template = DB::table('ops_checklist_versions')->where('company_id', $company)->latest('version')->first();
             $oldState = DB::table('ops_operational_state')->where('order_id', $id)->first();
             DB::table('ops_operational_state')->updateOrInsert(['order_id' => $id], ['company_id' => $company,
-                'revision' => $before['revision'] + 1, 'template_id' => $oldState?->template_id ?? $template?->id,
+                'revision' => $before['revision'] + 1, 'template_id' => $oldState ? $oldState->template_id : $this->templateFor($order)?->id,
                 'items' => $order->workspace_id ? null : json_encode($values),
                 'created_at' => $oldState?->created_at ?? now(), 'updated_at' => now()]);
             $after = $this->read($order);

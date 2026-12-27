@@ -12,10 +12,19 @@ final class TransportFlow
     public const PHASES = ['booking'=>'Booking', 'goods_documents'=>'Roba i dokumentacija', 'pickup'=>'Organizacija preuzimanja',
         'customs_export'=>'Izvozna carina', 'transport'=>'Transport', 'transit'=>'Tranzit / T1', 'customs_import'=>'Uvozna carina', 'delivery'=>'Finalna dostava / POD'];
 
+    private const VARIANTS = ['road' => ['FTL', 'LTL'], 'sea' => ['FCL', 'LCL'], 'rail' => ['FCL', 'LCL']];
+
+    public static function loadVariant(?string $mode, ?string $cargoType): ?string
+    {
+        return in_array($cargoType, self::VARIANTS[$mode] ?? [], true) ? $cargoType : null;
+    }
+
     public function read(object $order): array
     {
         $flow = DB::table('ops_transport_flows')->where('company_id', $order->company_id)->where('order_id', $order->id)->first();
-        $mode = $flow?->transport_type ?? ($order->load_id ? DB::table('loads')->where('id', $order->load_id)->value('transport_type') : null) ?? (app(OpsOrders::class)->intake($order)['department'] ?: 'road');
+        $load = $order->load_id ? DB::table('loads')->find($order->load_id) : null;
+        $mode = $flow?->transport_type ?? (!empty($load->for_storage) ? 'warehouse' : ($load->transport_type ?? null))
+            ?? (app(OpsOrders::class)->intake($order)['department'] ?: 'road');
         $state=DB::table('ops_operational_state')->where('order_id',$order->id)->first();
         $items=$order->workspace_id ? (\App\Models\ShipmentWorkspace::find($order->workspace_id)?->operational_checklist ?? []) : json_decode($state?->items ?? '[]',true);
         $legs=json_decode($flow?->legs ?? '[]',true);
@@ -24,7 +33,8 @@ final class TransportFlow
             if ($task) { $leg['responsible_user_id']=$task['responsible_user_id'] ?? null; $leg['due_date']=$task['due_date'] ?? null; }
         }
         unset($leg);
-        return ['revision' => (int) ($flow?->revision ?? 0), 'transport_type' => $mode, 'variant' => $flow?->variant,
+        return ['revision' => (int) ($flow?->revision ?? 0), 'transport_type' => $mode,
+            'variant' => $flow ? $flow->variant : self::loadVariant($mode, $load->cargo_type ?? null),
             'legs' => $legs, 'transit' => json_decode($flow?->transit ?? '[]', true),
             'phases' => self::PHASES, 'modes' => self::MODES, 'active' => $flow !== null, 'checklist_revision' => (int) DB::table('ops_operational_state')->where('order_id',$order->id)->value('revision')];
     }
@@ -85,7 +95,7 @@ final class TransportFlow
 
     public function validateVariant(string $mode, ?string $variant): void
     {
-        abort_if($variant && !in_array($variant, match($mode) { 'road'=>['FTL','LTL'], 'sea','rail'=>['FCL','LCL'], default=>[] }, true),422,'Varijanta ne odgovara vrsti usluge.');
+        abort_if($variant && !self::loadVariant($mode, $variant),422,'Varijanta ne odgovara vrsti usluge.');
     }
 
     public function save(object $order, int $actor, array $data): array
@@ -148,12 +158,12 @@ final class TransportFlow
             abort_if($data['checklist_revision'] !== $state['revision'],409,'Operativni zadaci su izmijenjeni. Osvježite tok.');
             $old = collect($state['items'])->keyBy('key');
             $items = $this->tasks($data['transport_type'], $data['legs'], $data['variant'] ?? null, app(OpsTaskAccess::class)->organizesSeaService($order));
-            $template = DB::table('ops_checklist_versions')->where('company_id',$order->company_id)->where('transport_type',$data['transport_type'])
-                ->where('variant',$data['variant'] ?? null)->latest('version')->first();
+            $template = $ops->selectTemplate((int) $order->company_id, $data['transport_type'], $data['variant'] ?? null);
             // Pin active jobs to their selected template; publishing a newer version affects new configurations only.
             $pinned = DB::table('ops_operational_state')->where('order_id',$order->id)->value('template_id');
-            if ($before['active'] && $before['transport_type'] === $data['transport_type'] && $before['variant'] === ($data['variant'] ?? null)) $template = $pinned ? DB::table('ops_checklist_versions')->find($pinned) : null;
-            foreach (json_decode($template?->items ?? '[]',true) as $custom) {
+            if (($before['active'] || $pinned) && $before['transport_type'] === $data['transport_type'] && $before['variant'] === ($data['variant'] ?? null)) $template = $pinned ? DB::table('ops_checklist_versions')->find($pinned) : null;
+            $templateItems = json_decode($template?->items ?? '[]', true) ?: [];
+            foreach ($order->workspace_id ? [] : $templateItems as $custom) {
                 if (in_array($custom['key'],['delivery','financial_review'])) continue;
                 $position = array_search($custom['key'],array_column($items,'key'));
                 $custom['generated']=true;
@@ -183,6 +193,9 @@ final class TransportFlow
             foreach ($state['items'] as $item) if (!in_array($item['key'], $keys) && (empty($item['generated']) || !empty($item['sea_organizer_only']) || !empty($item['verified_sea_only']) || !empty($item['optional_selected']) || !empty($item['controlled']))) $items[] = $item;
             if ($order->workspace_id) {
                 $workspace = \App\Models\ShipmentWorkspace::whereKey($order->workspace_id)->lockForUpdate()->firstOrFail();
+                if ($templateItems) {
+                    $items = app(OperationsPlan::class)->applyBookingTemplate($items, $templateItems, $workspace->provider_user_id);
+                }
                 $workspace->update(['operational_checklist'=>$items]);
             }
             $ops->initialize($order);

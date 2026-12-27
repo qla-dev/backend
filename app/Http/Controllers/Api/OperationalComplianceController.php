@@ -132,7 +132,15 @@ final class OperationalComplianceController extends Controller
     public function templates(Request $r)
     {
         $company = $this->company($r, $r->isMethod('post') ? 'setup' : 'ops');
-        if ($r->isMethod('get')) return $this->response(DB::table('ops_checklist_versions')->where('company_id', $company)->latest('version')->get()->map(function ($v) { $v->items = json_decode($v->items, true); return $v; }));
+        if ($r->isMethod('get')) {
+            $versions = DB::table('ops_checklist_versions')->where('company_id', $company)->latest('version')->get();
+            $versions->each(fn ($version) => $version->items = json_decode($version->items, true));
+            $plans = app(\App\Services\Ops\OperationsPlan::class);
+            foreach (\App\Services\Ops\TransportFlow::MODES as $mode) {
+                $versions->push(['transport_type' => $mode, 'variant' => null, 'builtin' => true, 'items' => $plans->defaultTemplate($mode)]);
+            }
+            return $this->response($versions);
+        }
         $data = $r->validate(['transport_type'=>['nullable',Rule::in(\App\Services\Ops\TransportFlow::MODES)],'variant'=>['nullable',Rule::in(['FTL','LTL','FCL','LCL'])], 'items' => ['required', 'array', 'min:1', 'max:100'],
             'items.*.key' => ['required', 'regex:/^[a-z0-9_]+$/', 'max:100', 'distinct'], 'items.*.label' => ['required', 'string', 'max:200'],
             'items.*.phase'=>['nullable','string','max:60'], 'items.*.required_documents'=>['sometimes','array','max:20'], 'items.*.required_documents.*'=>['string','max:150'],

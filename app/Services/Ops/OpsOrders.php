@@ -55,7 +55,7 @@ class OpsOrders
     }
 
     /** Called when a shipment workspace is booked. Returns the existing order on retry. */
-    public function createFromWorkspace(ShipmentWorkspace $workspace): ?object
+    public function createFromWorkspace(ShipmentWorkspace $workspace, bool $newBooking = false): ?object
     {
         if (! self::available() || ! $workspace->provider_company_id) {
             return null; // Independent drivers have no company books; the shipment still works.
@@ -76,7 +76,7 @@ class OpsOrders
         $stops = collect($load ? DB::table('load_stops')->where('load_id', $load->id)->orderBy('id')->get() : []);
         $crmId = $load->crm_document_id ?? null;
 
-        return DB::transaction(function () use ($workspace, $companyId, $template, $partner, $customer, $snapshot, $stops, $crmId, $load) {
+        return DB::transaction(function () use ($workspace, $companyId, $template, $partner, $customer, $snapshot, $stops, $crmId, $load, $newBooking) {
             BusinessWorkspace::lock($companyId);
             if ($existing = DB::table('ops_orders')->where('workspace_id',$workspace->id)->first()) return $existing;
             $id = DB::table('ops_orders')->insertGetId([
@@ -109,7 +109,7 @@ class OpsOrders
             $this->followCrm($crmId, 'order');
 
             $order = DB::table('ops_orders')->find($id);
-            if (Schema::hasTable('ops_operational_state')) app(\App\Services\OperationalCompliance::class)->initialize($order);
+            if (Schema::hasTable('ops_operational_state')) app(\App\Services\OperationalCompliance::class)->initialize($order, $newBooking ? $workspace : null);
             return $order;
         });
     }

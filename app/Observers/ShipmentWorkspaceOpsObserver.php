@@ -15,7 +15,7 @@ class ShipmentWorkspaceOpsObserver
 
     public function created(ShipmentWorkspace $workspace): void
     {
-        $this->orders->createFromWorkspace($workspace);
+        $this->orders->createFromWorkspace($workspace, newBooking: true);
     }
 
     public function updated(ShipmentWorkspace $workspace): void

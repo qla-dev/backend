@@ -53,6 +53,7 @@ class ChecklistStatusRequirements
     public static function category(array $item): string
     {
         if (($item['key'] ?? '') === 'vehicle_return') return 'finished';
+        if (($item['source'] ?? null) === 'checklist_template' && ($item['phase'] ?? null) === 'delivery') return 'review';
 
         // The handover documents are what the recipient reviews, so they gate `review` rather than
         // `received` - the carrier marks that one on arrival, before the paperwork is filed.
