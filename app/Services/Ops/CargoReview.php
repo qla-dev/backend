@@ -144,7 +144,7 @@ final class CargoReview
                 'audience'=>'customer','responsible_user_id'=>$workspace->customer_user_id,'due_date'=>now()->toDateString(),'next_action'=>'Customer must accept the full cargo and price proposal before operations continue.'];
             $items=app(OperationsPlan::class)->withRequirements($items,$load->toArray(),(int)$workspace->provider_user_id);
             $workspace->update(['operational_checklist'=>$items]);$ops->initialize($order);
-            $context=$state['context'];$context['cargo_review']=$review;
+            $context=app(OpsPortal::class)->context($order);$context['cargo_review']=$review;
             DB::table('ops_operational_state')->where('order_id',$order->id)->update(['context'=>json_encode($context),'revision'=>$state['revision']+1,'updated_at'=>now()]);
             DB::table('ops_orders')->where('id',$order->id)->increment('revision');
             $ops->audit((int)$order->company_id,'cargo_review',(int)$order->id,(int)$user->id,$data['action'],$before,$review);

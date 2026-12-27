@@ -58,7 +58,8 @@ final class OperationalSignals
 
     public function timeline(ShipmentWorkspace $workspace,?object $order=null): array
     {
-        $items=$order?app(\App\Services\OperationalCompliance::class)->read($order,false)['items']:$workspace->operational_checklist;
+        $state = $order ? app(\App\Services\OperationalCompliance::class)->read($order, false) : null;
+        $items = $state['items'] ?? $workspace->operational_checklist;
         $events=$order?DB::table('ops_events')->where('order_id',$order->id)->orderBy('occurred_at')->get():collect();
         $done=function(array $keys)use($items){return collect($items)->contains(fn($item)=>in_array($item['key'],$keys,true)&&($item['status']??'')==='completed'&&($item['applicable']??true));};
         $date=function(array $keys)use($items){return collect($items)->first(fn($item)=>in_array($item['key'],$keys,true)&&($item['status']??'')==='completed')['completed_at']??null;};
@@ -72,7 +73,10 @@ final class OperationalSignals
             $movement=DB::table('warehouse_movements')->where('load_id',$workspace->load_id)->where('direction',$direction)->latest('id')->first();
             if($movement)$stages[]=['key'=>$key,'label'=>$label,'complete'=>$movement->status==='completed','at'=>$movement->completed_at??null,'source'=>'warehouse_movement','source_id'=>$movement->id];
         }
-        if($order){$context=app(OpsPortal::class)->context($order);if(!empty($context['export_required'])||!empty($context['import_required'])||!empty($context['transit_required'])||!empty($load->customs_required)||!empty($load->requires_customs_bonded))$stages[]=['key'=>'customs','label'=>'Customs cleared','complete'=>$events->contains('event_type','customs_cleared')||$done(['customs_import','import_customs']),'at'=>$events->firstWhere('event_type','customs_cleared')->occurred_at??null,'source'=>'customs_operation'];}
+        $context = $state['context'] ?? [];
+        if ($order && (!empty($context['export_required']) || !empty($context['import_required']) || !empty($context['transit_required']))) {
+            $stages[]=['key'=>'customs','label'=>'Customs cleared','complete'=>$events->contains('event_type','customs_cleared')||$done(['customs_import','import_customs']),'at'=>$events->firstWhere('event_type','customs_cleared')->occurred_at??null,'source'=>'customs_operation'];
+        }
         $stages[]=['key'=>'delivered','label'=>'Delivered','complete'=>in_array($status,['received','review','finished'],true)||$events->contains('event_type','delivered'),'at'=>$events->firstWhere('event_type','delivered')->occurred_at??null,'source'=>'delivery'];
         $stages[]=['key'=>'pod','label'=>'Proof of delivery available','complete'=>$done(['proof_of_delivery']),'at'=>$date(['proof_of_delivery']),'source'=>'pod'];
         $review=$order?app(CargoReview::class)->stored($order):[];

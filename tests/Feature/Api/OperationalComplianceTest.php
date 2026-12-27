@@ -5,7 +5,9 @@ namespace Tests\Feature\Api;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\OperationalCompliance;
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Bootstrap\LoadConfiguration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
@@ -13,11 +15,31 @@ use Tests\TestCase;
 
 class OperationalComplianceTest extends TestCase
 {
+    public function createApplication()
+    {
+        if (getenv('DB_CONNECTION') !== 'sqlite' || getenv('DB_DATABASE') !== ':memory:') {
+            throw new \RuntimeException('Explicit SQLite :memory: process settings required.');
+        }
+
+        $app = require __DIR__.'/../../../bootstrap/app.php';
+        $app->afterBootstrapping(LoadConfiguration::class, function ($app): void {
+            $app['config']->set('database.default', 'sqlite');
+            $app['config']->set('database.connections', ['sqlite' => [
+                'driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true,
+            ]]);
+        });
+        $app->make(Kernel::class)->bootstrap();
+
+        return $app;
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
         $this->assertSame('sqlite', DB::connection()->getConfig('driver'));
         $this->assertSame(':memory:', DB::connection()->getConfig('database'));
+        $this->assertNull(DB::connection()->getConfig('host'));
+        $this->assertNull(DB::connection()->getConfig('port'));
         $this->assertSame('', DB::select('PRAGMA database_list')[0]->file);
         Schema::create('users', fn (Blueprint $t) => [$t->id(), $t->string('name')]);
         Schema::create('companies', fn (Blueprint $t) => [$t->id(), $t->unsignedBigInteger('owner_user_id'), $t->string('name')]);
@@ -84,14 +106,39 @@ class OperationalComplianceTest extends TestCase
         $this->getJson('/api/accounting/1/ops/today')->assertOk()->assertJsonPath('data.0.order_id', 1);
     }
 
-    public function test_context_change_invalidates_completed_checks_without_losing_audit(): void
+    public function test_checklist_rejects_duplicate_terms_and_keeps_completed_checks(): void
     {
         $this->update([['key'=>'booking','status'=>'completed']])->assertOk();
         $state = $this->state();
-        $this->patchJson('/api/accounting/1/ops/orders/1/checklist', ['revision'=>$state['revision'],'fingerprint'=>$state['fingerprint'],'context'=>['route'=>'Sarajevo-Zagreb']])->assertOk();
+        $this->patchJson('/api/accounting/1/ops/orders/1/checklist', [
+            'revision' => $state['revision'], 'fingerprint' => $state['fingerprint'],
+            'items' => [['key' => 'booking', 'status' => 'pending']], 'context' => ['route' => 'Sarajevo-Zagreb'],
+        ])->assertUnprocessable()->assertJsonValidationErrors('context');
         $item = $this->state()['items'][0];
-        $this->assertSame('pending', $item['status']); $this->assertTrue($item['needs_review']);
-        $this->assertSame(1, $item['previous_completion']['by']);
+        $this->assertSame('completed', $item['status']);
+        $this->assertSame(1, $item['completed_by_user_id']);
+    }
+
+    public function test_linked_load_conditions_override_legacy_terms_and_refresh_the_plan(): void
+    {
+        Schema::create('loads', fn (Blueprint $t) => [$t->id(), $t->boolean('requires_adr'), $t->decimal('temperature_max')->nullable()]);
+        DB::table('loads')->insert(['id' => 7, 'requires_adr' => false, 'temperature_max' => 0]);
+        DB::table('ops_orders')->where('id', 1)->update(['load_id' => 7]);
+        app(OperationalCompliance::class)->initialize(DB::table('ops_orders')->find(1));
+        DB::table('ops_operational_state')->where('order_id', 1)->update([
+            'context' => json_encode(['dangerous_goods' => true, 'route' => 'Old route', 'goods' => 'Old goods', 'incoterms' => 'Old terms']),
+        ]);
+
+        $state = $this->state();
+        $this->assertFalse($state['context']['dangerous_goods']);
+        $this->assertTrue($state['context']['temperature_controlled']);
+        foreach (['route', 'goods', 'incoterms'] as $field) $this->assertArrayNotHasKey($field, $state['context']);
+        $this->assertContains('temperature_check', array_column($state['items'], 'key'));
+        $this->assertNotContains('dangerous_goods_check', array_column($state['items'], 'key'));
+
+        DB::table('loads')->where('id', 7)->update(['requires_adr' => true]);
+        $this->update([['key' => 'booking', 'status' => 'completed']], $state)->assertConflict();
+        $this->assertContains('dangerous_goods_check', array_column($this->state()['items'], 'key'));
     }
 
     public function test_templates_are_versioned_pinned_and_conditional(): void
@@ -204,8 +251,8 @@ class OperationalComplianceTest extends TestCase
     {
         $ops = app(OperationalCompliance::class); $order = DB::table('ops_orders')->find(1);
         $ops->initialize($order);
+        DB::table('ops_operational_state')->where('order_id', 1)->update(['context' => json_encode(['inspection_required' => true])]);
         $state = $this->state();
-        $this->patchJson('/api/accounting/1/ops/orders/1/checklist',['revision'=>0,'fingerprint'=>$state['fingerprint'],'context'=>['inspection_required'=>true]])->assertOk();
         $this->update(array_map(fn ($i)=>['key'=>$i['key'],'status'=>'completed'],$state['items']))->assertOk();
         try { $ops->assertClosable($order); $this->fail('Missing inspection must block closing.'); }
         catch (\Illuminate\Validation\ValidationException $e) { $this->assertArrayHasKey('inspections',$e->errors()); }

@@ -97,11 +97,9 @@ final class OperationalComplianceController extends Controller
             if($index===false){$items[]=['key'=>$data['key'],'label'=>$catalog[$data['key']][0],'status'=>'pending','responsible_user_id'=>$order->responsible_user_id??$r->user()->id,'controlled'=>$data['key']==='cargo_documents','required_documents'=>$data['key']==='cmr'?['CMR']:[]];$index=count($items)-1;}
             if($data['key']==='sea_si_vgm')$items[$index]['sea_organizer_only']=true;
             $items[$index]['optional_selected']=true;$items[$index]['requirement_reason']=$data['reason'];$items[$index]['requirement_source']='operator_review';$items[$index]['applicable']=true;
-            $context=$before['context'];foreach($items[$index]['applies_when']??[] as $flag)$context[$flag]=true;
-            if($flag=$catalog[$data['key']][1]??null)$context[$flag]=true;
             if($order->workspace_id)\App\Models\ShipmentWorkspace::findOrFail($order->workspace_id)->update(['operational_checklist'=>$items]);
             $this->ops->initialize($order);
-            DB::table('ops_operational_state')->where('order_id',$order->id)->update(['items'=>$order->workspace_id?null:json_encode($items),'context'=>json_encode($context),'revision'=>$before['revision']+1,'updated_at'=>now()]);
+            DB::table('ops_operational_state')->where('order_id',$order->id)->update(['items'=>$order->workspace_id?null:json_encode($items),'revision'=>$before['revision']+1,'updated_at'=>now()]);
             DB::table('ops_orders')->where('id',$order->id)->increment('revision');
             $this->ops->audit($company,'checklist',$order->id,$r->user()->id,'optional_operation_added',$before,['key'=>$data['key'],'reason'=>$data['reason']]);
             return $this->response($this->ops->read($order));
@@ -114,18 +112,13 @@ final class OperationalComplianceController extends Controller
         $data = $r->validate([
             'revision' => ['required', 'integer', 'min:0'],
             'fingerprint' => ['required', 'string', 'size:64'],
-            'items' => ['sometimes', 'array', 'max:100'], 'items.*.key' => ['required', 'string', 'max:100', 'distinct'],
+            'items' => ['required', 'array', 'min:1', 'max:100'], 'items.*.key' => ['required', 'string', 'max:100', 'distinct'],
             'items.*.status' => ['required', Rule::in(OperationalCompliance::STATUSES)],
             'items.*.responsible_user_id' => ['nullable', 'integer'], 'items.*.due_date' => ['nullable', 'date'],
             'items.*.next_action' => ['nullable', 'string', 'max:1000'], 'items.*.exception_reason' => ['nullable', 'string', 'max:2000'],
             'items.*.document_ids' => ['sometimes','array','max:30'], 'items.*.document_ids.*' => ['integer','distinct'],
             'items.*.action_value' => ['nullable', 'string', 'max:8000'],
-            'context' => ['sometimes', 'array:route,goods,incoterms,inspection_required,dangerous_goods,temperature_controlled,export_required,import_required,transit_required'],
-            'context.export_required' => ['sometimes','boolean'], 'context.import_required' => ['sometimes','boolean'], 'context.transit_required' => ['sometimes','boolean'],
-            'context.route' => ['nullable', 'string', 'max:255'], 'context.goods' => ['nullable', 'string', 'max:255'],
-            'context.incoterms' => ['nullable', 'string', 'max:20'],
-            'context.inspection_required' => ['sometimes', 'boolean'], 'context.dangerous_goods' => ['sometimes', 'boolean'],
-            'context.temperature_controlled' => ['sometimes', 'boolean'],
+            'context' => ['missing'],
         ]);
         // Nested objects are explicitly projected: callers cannot forge completion identities or dependencies.
         $allowed = ['key','status','responsible_user_id','due_date','next_action','exception_reason','action_value','document_ids'];

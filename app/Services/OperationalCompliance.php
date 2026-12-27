@@ -2,8 +2,10 @@
 
 namespace App\Services;
 
+use App\Models\Load;
 use App\Models\ShipmentWorkspace;
 use App\Services\Accounting\BusinessWorkspace;
+use App\Services\Ops\OperationsPlan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -114,9 +116,22 @@ final class OperationalCompliance
         $workspace = $order->workspace_id ? ShipmentWorkspace::findOrFail($order->workspace_id) : null;
         $template = $state ? ($state->template_id ? DB::table('ops_checklist_versions')->find($state->template_id) : null)
             : $this->templateFor($order);
-        $context = json_decode($state?->context ?? '{}', true);
+        $context = json_decode($state?->context ?? '{}', true) ?? [];
+        unset($context['route'], $context['goods'], $context['incoterms']);
         $items = $workspace ? $workspace->operational_checklist : json_decode($state?->items ?? $template?->items ?? json_encode($this->defaults()), true);
-        $fingerprint = hash('sha256', json_encode($items));
+        $plan = app(OperationsPlan::class);
+        $load = ($loadId = $workspace?->load_id ?? $order->load_id ?? null) ? Load::find($loadId) : null;
+        if ($load) {
+            $cargo = $load->getAttributes();
+            $context = array_replace($context, $plan->loadConditions($cargo));
+            $items = $plan->withRequirements($items, $cargo, $workspace?->provider_user_id ?? $order->responsible_user_id ?? null);
+        }
+        foreach ($items as $item) {
+            if (($item['requirement_source'] ?? null) !== 'operator_review') continue;
+            foreach ($item['applies_when'] ?? [] as $flag) $context[$flag] = true;
+            if ($flag = OperationsPlan::EXTRA[$item['key']][1] ?? null) $context[$flag] = true;
+        }
+        $fingerprint = hash('sha256', json_encode([$items, $context]));
         $settlement = $deriveSystem && \Illuminate\Support\Facades\Schema::hasTable('ops_transport_flows') && DB::table('ops_transport_flows')->where('order_id', $order->id)->exists() ? app(\App\Services\Ops\TransportSettlement::class)->read($order) : null;
         $items = array_map(function ($item) use ($context, $settlement) {
             if (($item['status'] ?? '') === 'completed' && !empty($item['required_documents'])) {
@@ -138,7 +153,7 @@ final class OperationalCompliance
         }unset($item);
         return ['revision' => (int) ($state?->revision ?? 0), 'fingerprint' => $fingerprint, 'template_version' => $template?->version ?? 'builtin-1',
             'source' => $workspace ? 'shipment_workspace' : 'ops_order', 'context' => $context,
-            'items' => app(\App\Services\Ops\OperationsPlan::class)->project($items, \Illuminate\Support\Facades\Schema::hasTable('ops_transport_flows') ? (DB::table('ops_transport_flows')->where('order_id',$order->id)->value('transport_type') ?? ($workspace?->load_snapshot['transport_type'] ?? 'road')) : ($workspace?->load_snapshot['transport_type'] ?? 'road'), $context), 'workspace_id' => $order->workspace_id];
+            'items' => $plan->project($items, \Illuminate\Support\Facades\Schema::hasTable('ops_transport_flows') ? (DB::table('ops_transport_flows')->where('order_id',$order->id)->value('transport_type') ?? ($load?->transport_type ?? $workspace?->load_snapshot['transport_type'] ?? 'road')) : ($load?->transport_type ?? $workspace?->load_snapshot['transport_type'] ?? 'road'), $context), 'workspace_id' => $order->workspace_id];
     }
 
     public function update(int $company, int $id, int $actor, array $data): array
@@ -151,20 +166,8 @@ final class OperationalCompliance
             abort_unless($data['revision'] === $before['revision'], 409, 'Podaci su izmijenjeni. Osvježite nalog.');
             abort_unless(hash_equals($before['fingerprint'], $data['fingerprint']), 409, 'Shipment checklista je izmijenjena. Osvježite nalog.');
             $items = collect($before['items'])->keyBy('key');
-            $context = array_replace($before['context'], $data['context'] ?? []);
             $user = \App\Models\User::findOrFail($actor);
             $access = app(\App\Services\Ops\OpsTaskAccess::class);
-            abort_if($context !== $before['context'] && !$access->manages($user, $company), 403, 'Samo voditelj operative mijenja uslove naloga.');
-            if ($context !== $before['context']) {
-                $items = $items->map(function ($item) {
-                    if (($item['status'] ?? '') === 'completed') {
-                        $item['status'] = 'pending'; $item['needs_review'] = true;
-                        $item['previous_completion'] = ['at' => $item['completed_at'] ?? null, 'by' => $item['completed_by_user_id'] ?? null];
-                        $item['completed_at'] = null; $item['completed_by_user_id'] = null;
-                    }
-                    return $item;
-                });
-            }
             foreach ($data['items'] ?? [] as $update) {
                 if(in_array($update['status']??'pending',['in_progress','completed','waiting_external'],true))app(\App\Services\Ops\OpsOrders::class)->assertConfirmed($order);
                 $key = $update['key'];
@@ -177,7 +180,7 @@ final class OperationalCompliance
                 if (empty($old['system']) && ($old['applicable'] ?? true)) abort_unless($access->canEdit($user, $order, $old), 403, 'Možete uređivati samo vlastita zaduženja.');
                 abort_if(!$access->manages($user, $company) && (int) ($update['responsible_user_id'] ?? $old['responsible_user_id'] ?? 0) !== (int) ($old['responsible_user_id'] ?? 0), 403, 'Zaduženja dodjeljuje voditelj operative.');
                 abort_if(!empty($old['system']), 422, 'Ovu stavku potvrđuje isporuka ili postojeće računovodstvo.');
-                abort_unless(collect($old['applies_when'] ?? [])->every(fn ($condition) => ($context[$condition] ?? false) === true), 422, 'Stavka nije primjenjiva u ovom kontekstu.');
+                abort_unless($old['applicable'] ?? true, 422, 'Stavka nije primjenjiva u ovom kontekstu.');
                 $item = array_merge($old, $update);
                 if(array_key_exists('responsible_user_id',$update))$item['assignment_source']='manual';
                 $this->member($company, $item['responsible_user_id'] ?? null);
@@ -209,13 +212,13 @@ final class OperationalCompliance
                 }
                 $items[$key] = $item;
             }
-            $values = app(\App\Services\Ops\OperationsPlan::class)->withRequirements($items->values()->all(),['requires_adr'=>$context['dangerous_goods']??false,'temperature_min'=>!empty($context['temperature_controlled'])?0:null],$order->responsible_user_id??$actor);
+            $values = $items->values()->all();
             if ($order->workspace_id) ShipmentWorkspace::findOrFail($order->workspace_id)->update(['operational_checklist' => $values]);
             $template = DB::table('ops_checklist_versions')->where('company_id', $company)->latest('version')->first();
             $oldState = DB::table('ops_operational_state')->where('order_id', $id)->first();
             DB::table('ops_operational_state')->updateOrInsert(['order_id' => $id], ['company_id' => $company,
                 'revision' => $before['revision'] + 1, 'template_id' => $oldState?->template_id ?? $template?->id,
-                'items' => $order->workspace_id ? null : json_encode($values), 'context' => json_encode($context),
+                'items' => $order->workspace_id ? null : json_encode($values),
                 'created_at' => $oldState?->created_at ?? now(), 'updated_at' => now()]);
             $after = $this->read($order);
             $this->audit($company, 'checklist', $id, $actor, 'updated', $before, $after);

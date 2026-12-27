@@ -43,17 +43,24 @@ final class OperationsPlan
         return $this->withRequirements($items,$load->only(['requires_adr','temperature_min','temperature_max','inspection_services_required','certification_required','customs_required','requires_customs_bonded']),$provider);
     }
 
-    public function withRequirements(array $items,array $cargo,int $provider): array
+    public function loadConditions(array $cargo): array
     {
-        $requirements=[];
-        if(!empty($cargo['requires_adr']))$requirements[]='dangerous_goods_check';
-        if(isset($cargo['temperature_min'])||isset($cargo['temperature_max']))$requirements[]='temperature_check';
-        if(!empty($cargo['inspection_services_required'])||!empty($cargo['certification_required']))$requirements[]='inspection_check';
-        if(!empty($cargo['customs_required']))$requirements[]='customs_import';
-        if(!empty($cargo['requires_customs_bonded']))$requirements[]='transit';
-        foreach($requirements as $key){
+        return [
+            'dangerous_goods' => !empty($cargo['requires_adr']),
+            'temperature_controlled' => isset($cargo['temperature_min']) || isset($cargo['temperature_max']),
+            'inspection_required' => !empty($cargo['inspection_services_required']) || !empty($cargo['certification_required']),
+            'import_required' => !empty($cargo['customs_required']),
+            'transit_required' => !empty($cargo['requires_customs_bonded']),
+        ];
+    }
+
+    public function withRequirements(array $items, array $cargo, ?int $provider): array
+    {
+        $conditions = $this->loadConditions($cargo);
+        foreach (self::EXTRA as $key => [$label, $condition]) {
+            if (empty($conditions[$condition])) continue;
             if(collect($items)->contains('key',$key))continue;
-            $items[]=['key'=>$key,'label'=>self::EXTRA[$key][0],'status'=>'pending','plan_version'=>2,'optional_selected'=>true,
+            $items[]=['key'=>$key,'label'=>$label,'status'=>'pending','plan_version'=>2,'optional_selected'=>true,
                 'requirement_source'=>'load_details','responsible_user_id'=>$provider,'audience'=>'provider'];
         }
         return $items;
@@ -85,9 +92,11 @@ final class OperationsPlan
             $condition=self::EXTRA[$key][1]??null;
             $automatic=$condition&&!empty($context[$condition]);
             $started=in_array($item['status']??'pending',['in_progress','blocked','waiting_external','completed'],true)||!empty($item['action_value'])||!empty($item['document_ids']);
-            $optional=!in_array($key,$core,true)&&($extra||in_array($key,$known,true)||str_starts_with($key,'mode_')||str_starts_with($key,'service_'));
+            $optional=($item['requirement_source'] ?? null) === 'load_details'
+                || (!in_array($key,$core,true)&&($extra||in_array($key,$known,true)||str_starts_with($key,'mode_')||str_starts_with($key,'service_')));
             $item['optional']=$optional;
-            $item['plan_active']=!$optional||$started||$automatic||!empty($item['optional_selected']);
+            $selected = !empty($item['optional_selected']) && ($item['requirement_source'] ?? null) !== 'load_details';
+            $item['plan_active']=!$optional||$started||$automatic||$selected;
             $item['applicable']=collect($item['applies_when']??[])->every(fn($flag)=>!empty($context[$flag]))&&$item['plan_active'];
             if($hasIntake&&$key==='goods_documents'&&!$started){$item['plan_active']=false;$item['applicable']=false;$item['optional']=false;}
             if($key==='cargo_documents'){$item['controlled']=true;if($hasIntake){$item['plan_active']=false;$item['applicable']=false;$item['optional']=false;}}
